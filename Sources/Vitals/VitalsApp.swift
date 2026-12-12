@@ -1,6 +1,14 @@
 import AppKit
 import SwiftUI
 
+enum AppIdentity {
+    #if MONITORING_ONLY
+    static let name = "Vitals Monitor"
+    #else
+    static let name = "Vitals"
+    #endif
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var island: IslandController?
 
@@ -8,12 +16,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Menu-bar only: no Dock icon, also when launched with `swift run`.
         NSApp.setActivationPolicy(.accessory)
         island = IslandController(monitor: .shared)
+        #if !MONITORING_ONLY
         FanController.shared.attach(to: .shared)
+        #endif
     }
 
+    #if !MONITORING_ONLY
     func applicationWillTerminate(_ notification: Notification) {
         FanController.shared.restoreAutomaticBeforeExit()
     }
+    #endif
 }
 
 @main
@@ -220,7 +232,7 @@ struct CombinedLabel: View {
         switch count {
         case 0:
             Image(systemName: "waveform.path.ecg")
-                .accessibilityLabel("Vitals")
+                .accessibilityLabel(AppIdentity.name)
         case 1:
             Image(nsImage: MenuBarReading.render([first]))
                 .accessibilityLabel(first.spoken)

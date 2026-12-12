@@ -1,3 +1,4 @@
+#if !MONITORING_ONLY
 import SwiftUI
 
 /// Fan-curve settings: which temperature to follow, where fans start rising,
@@ -156,3 +157,4 @@ struct FanCurveChart: View {
         }
     }
 }
+#endif

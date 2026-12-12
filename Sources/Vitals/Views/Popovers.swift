@@ -135,7 +135,9 @@ struct SensorsPopover: View {
                     ForEach(sensors.fans) { fan in
                         FanRow(fan: fan, label: sensors.fans.count == 1 ? "Fan" : "Fan \(fan.id + 1)")
                     }
+                    #if !MONITORING_ONLY
                     FanControls(fans: sensors.fans)
+                    #endif
                 }
             }
             if !sensors.power.isEmpty {
@@ -169,14 +171,19 @@ struct FanRow: View {
     var fan: FanReading
     var label: String
 
+    #if !MONITORING_ONLY
     @ObservedObject private var controller = FanController.shared
     @State private var sliderValue: Double?
     @State private var pendingApply: DispatchWorkItem?
+    #endif
 
     var body: some View {
         VStack(spacing: 4) {
             // Apple silicon fans stop entirely when the Mac is cool.
             StatRow(label: label, value: fan.rpm < 1 ? "Off" : "\(Int(fan.rpm.rounded())) rpm")
+            #if MONITORING_ONLY
+            speedBar
+            #else
             if controller.mode == .manual, fan.canControl {
                 let value = sliderValue ?? controller.targets[fan.id] ?? fan.rpm
                 Slider(value: Binding(get: { min(fan.maximum, max(fan.minimum, value)) },
@@ -196,16 +203,23 @@ struct FanRow: View {
                 }
                 caption("Target \(Int(value.rounded())) rpm")
             } else {
-                if fan.maximum > 0 {
-                    UsageBar(fraction: fan.fraction, color: .cyan)
-                }
+                speedBar
                 if controller.mode == .curve, let target = controller.targets[fan.id] {
                     caption("Curve target \(Int(target)) rpm")
                 }
             }
+            #endif
         }
     }
 
+    @ViewBuilder
+    private var speedBar: some View {
+        if fan.maximum > 0 {
+            UsageBar(fraction: fan.fraction, color: .cyan)
+        }
+    }
+
+    #if !MONITORING_ONLY
     /// Clicks on the track and arrow keys don't always end with an editing change,
     /// so any change is also applied once the value has settled for a moment.
     private func applyLater(_ rpm: Double) {
@@ -227,8 +241,10 @@ struct FanRow: View {
             .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
+    #endif
 }
 
+#if !MONITORING_ONLY
 /// Both entry points explain the scope of the helper before asking macOS for privileges.
 struct InstallFanHelperButton: View {
     let title: LocalizedStringKey
@@ -317,6 +333,7 @@ struct FanControls: View {
         return "Following \(source) at \(Format.temperatureWithUnit(temperature))"
     }
 }
+#endif
 
 // MARK: - Memory
 
@@ -425,7 +442,7 @@ struct NetworkPopover: View {
                 StatRow(label: "Download", value: Format.rate(network.downRate), color: ModuleTint.network)
                 StatRow(label: "Upload", value: Format.rate(network.upRate), color: ModuleTint.upload)
             }
-            Card(title: "Since Vitals opened") {
+            Card(title: "Since \(AppIdentity.name) opened") {
                 StatRow(label: "Downloaded", value: Format.storage(network.sessionDown))
                 StatRow(label: "Uploaded", value: Format.storage(network.sessionUp))
             }

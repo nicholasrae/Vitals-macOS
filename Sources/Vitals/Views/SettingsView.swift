@@ -181,8 +181,10 @@ private struct IslandSettings: View {
 // MARK: - Sensors and fans
 
 private struct SensorSettings: View {
+    #if !MONITORING_ONLY
     @EnvironmentObject private var monitor: Monitor
     @ObservedObject private var fanController = FanController.shared
+    #endif
     @AppStorage(SettingsKey.useFahrenheit) private var useFahrenheit = false
 
     var body: some View {
@@ -193,6 +195,13 @@ private struct SensorSettings: View {
                     Text("Fahrenheit (°F)").tag(true)
                 }
             }
+            #if MONITORING_ONLY
+            Section {
+                Label("\(AppIdentity.name) shows fan speeds on supported Macs. It never changes them.", systemImage: "fan")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            #else
             if fanController.isInstalled || fanController.errorMessage != nil
                 || monitor.sensors?.fans.contains(where: \.canControl) == true {
                 Section {
@@ -232,6 +241,7 @@ private struct SensorSettings: View {
                     FanCurveSection()
                 }
             }
+            #endif
         }
         .settingsTab()
         // Update the menu bar now rather than at the next reading.
@@ -281,9 +291,9 @@ private struct GeneralSettings: View {
                 }
             } footer: {
                 if !isBundled {
-                    Text("Available when running the bundled Vitals.app.")
+                    Text("Available when running the bundled \(AppIdentity.name).app.")
                 } else if loginStatus == .requiresApproval {
-                    Text("To open Vitals at login, allow it in System Settings.")
+                    Text("To open \(AppIdentity.name) at login, allow it in System Settings.")
                 }
             }
             if let supportURL = URL(string: "https://ko-fi.com/D1D21UUWPE") {

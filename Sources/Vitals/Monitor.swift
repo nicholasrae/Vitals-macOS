@@ -14,10 +14,12 @@ enum SettingsKey {
     static let pinnedFirst = "pinnedFirst"
     static let pinnedSecond = "pinnedSecond"
     static let combined = "combinedMenuBarItem"
+    #if !MONITORING_ONLY
     static let fanMode = "fanMode"
     static let fanCurveSource = "fanCurveSource"
     static let fanCurveStart = "fanCurveStart"
     static let fanCurveFull = "fanCurveFull"
+    #endif
     static let showIsland = "showIsland"
     static let islandReadings = "islandReadings"
     static let useFahrenheit = "useFahrenheit"
@@ -83,8 +85,10 @@ final class Monitor: ObservableObject {
     /// One per module, for the menu-bar labels.
     let labels: [Module: MenuBarLabelState] = Dictionary(
         uniqueKeysWithValues: Module.allCases.map { ($0, MenuBarLabelState()) })
+    #if !MONITORING_ONLY
     /// Each new sensor reading, for the fan curve.
     let sensorUpdates = PassthroughSubject<(sample: SensorSample?, started: DispatchTime), Never>()
+    #endif
 
     private let cpuReader = CPUReader()
     private let memoryReader = MemoryReader()
@@ -167,7 +171,9 @@ final class Monitor: ObservableObject {
             let network = self.networkReader.read()
             let battery = self.batteryReader.read()
             let gpu = self.gpuReader.read()
+            #if !MONITORING_ONLY
             let sensorStart = DispatchTime.now()
+            #endif
             let sensors = self.sensorReader?.read()
 
             DispatchQueue.main.async {
@@ -194,7 +200,9 @@ final class Monitor: ObservableObject {
 
                 self.updateAvailability()
                 self.refreshLabels()
+                #if !MONITORING_ONLY
                 self.sensorUpdates.send((self.sensors, sensorStart))
+                #endif
                 self.isSampling = false
             }
         }

@@ -348,11 +348,11 @@ struct PopoverScaffold<Content: View>: View {
                 Button {
                     NSApp.terminate(nil)
                 } label: {
-                    Label("Quit Vitals", systemImage: "power")
+                    Label("Quit \(AppIdentity.name)", systemImage: "power")
                         .labelStyle(.iconOnly)
                 }
                 .keyboardShortcut("q")
-                .help("Quit Vitals")
+                .help("Quit \(AppIdentity.name)")
             }
             .controlSize(.small)
             .glassButton()

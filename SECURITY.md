@@ -6,6 +6,6 @@ Include the affected version or commit, macOS version, the relevant component, a
 
 ## Privileged component
 
-The normal monitor runs without administrator privileges. The optional helper is installed separately with administrator approval. It runs with root privileges and accepts fan commands from any local account. Avoid installing it on shared computers.
+The Vitals Monitor download excludes the helper, fan controls and SMC write operations. The full source build runs monitoring without administrator privileges. The optional helper is installed separately with administrator approval. It runs with root privileges and accepts fan commands from any local account. Avoid installing it on shared computers.
 
 To remove it, select **Automatic** and use **Settings → Sensors → Remove…** before deleting the app. If the app reports a failed reset, use **Retry Automatic** and confirm that automatic control has been restored.

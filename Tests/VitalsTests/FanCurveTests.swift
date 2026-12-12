@@ -1,3 +1,4 @@
+#if !MONITORING_ONLY
 @testable import Vitals
 import XCTest
 
@@ -77,3 +78,4 @@ final class FanCurveInputTests: XCTestCase {
         }
     }
 }
+#endif

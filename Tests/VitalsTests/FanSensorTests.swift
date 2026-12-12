@@ -33,9 +33,17 @@ final class FanSensorTests: XCTestCase {
         XCTAssertNil(SMC.fanLimits(minimum: .nan, maximum: 6000))
     }
 
-    func testStoppedFanCanStillBeControlledButInvalidReadingsCannot() {
+    func testFanRangeAndControlCapabilityAreIndependent() {
+        let running = FanReading(id: 0, rpm: 3600, minimum: 1200, maximum: 6000)
         let stopped = FanReading(id: 0, rpm: 0, minimum: 1200, maximum: 6000)
+        #if MONITORING_ONLY
+        XCTAssertFalse(running.canControl)
+        XCTAssertFalse(stopped.canControl)
+        #else
+        XCTAssertTrue(running.canControl)
         XCTAssertTrue(stopped.canControl)
+        #endif
+        XCTAssertEqual(running.fraction, 0.5)
         XCTAssertEqual(stopped.fraction, 0)
         XCTAssertFalse(FanReading(id: 1, rpm: 2300, minimum: 0, maximum: 0).canControl)
         XCTAssertFalse(FanReading(id: 1, rpm: .nan, minimum: 1200, maximum: 6000).canControl)
@@ -45,6 +53,8 @@ final class FanSensorTests: XCTestCase {
     func testFloatCodecRejectsNonFiniteReadingsAndOverflow() {
         XCTAssertNil(SMC.decode([0, 0, 0x80, 0x7f], type: "flt "))
         XCTAssertNil(SMC.decode([0, 0, 0xc0, 0x7f], type: "flt "))
+        #if !MONITORING_ONLY
         XCTAssertNil(SMC.encode(.greatestFiniteMagnitude, type: "flt "))
+        #endif
     }
 }

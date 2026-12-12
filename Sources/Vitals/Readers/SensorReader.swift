@@ -15,12 +15,20 @@ struct FanReading: Identifiable {
     var minimum: Double
     var maximum: Double
 
-    var canControl: Bool {
+    private var hasValidRange: Bool {
         SMC.fanRPMRange.contains(rpm) && SMC.fanLimits(minimum: minimum, maximum: maximum) != nil
     }
 
+    var canControl: Bool {
+        #if MONITORING_ONLY
+        false
+        #else
+        hasValidRange
+        #endif
+    }
+
     var fraction: Double {
-        canControl ? min(1, max(0, (rpm - minimum) / (maximum - minimum))) : 0
+        hasValidRange ? min(1, max(0, (rpm - minimum) / (maximum - minimum))) : 0
     }
 }
 

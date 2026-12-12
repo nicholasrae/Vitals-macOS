@@ -43,7 +43,10 @@ public final class SMC {
     }
 
     private enum Command: UInt8 {
-        case readBytes = 5, writeBytes = 6, readIndex = 8, readKeyInfo = 9
+        case readBytes = 5, readIndex = 8, readKeyInfo = 9
+        #if !MONITORING_ONLY
+        case writeBytes = 6
+        #endif
     }
 
     private var connection: io_connect_t = 0
@@ -112,12 +115,6 @@ public final class SMC {
         return Self.decode(bytes, type: key.type)
     }
 
-    /// Writes a number using the key's own encoding. Fails unless the process runs as root.
-    public func write(_ key: Key, value: Double) -> Bool {
-        guard let bytes = Self.encode(value, type: key.type) else { return false }
-        return write(key, bytes: bytes)
-    }
-
     /// Decodes a key's raw bytes by its four-character type.
     public static func decode(_ bytes: [UInt8], type: String) -> Double? {
         switch type {
@@ -145,6 +142,13 @@ public final class SMC {
             let scale = Double(1 << fractionBits)
             return type.hasPrefix("sp") ? Double(Int16(bitPattern: raw)) / scale : Double(raw) / scale
         }
+    }
+
+    #if !MONITORING_ONLY
+    /// Writes a number using the key's own encoding. Fails unless the process runs as root.
+    public func write(_ key: Key, value: Double) -> Bool {
+        guard let bytes = Self.encode(value, type: key.type) else { return false }
+        return write(key, bytes: bytes)
     }
 
     /// Encodes a number for writing; nil for types Vitals never writes.
@@ -178,6 +182,7 @@ public final class SMC {
         withUnsafeMutableBytes(of: &input.bytes) { $0.copyBytes(from: bytes) }
         return call(input) != nil
     }
+    #endif
 
     private func key(code: UInt32) -> Key? {
         var input = Param()

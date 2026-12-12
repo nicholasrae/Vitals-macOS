@@ -1,3 +1,4 @@
+#if !MONITORING_ONLY
 import AppKit
 import Combine
 import Foundation
@@ -473,3 +474,4 @@ final class FanController: ObservableObject {
         restoreImmediately()
     }
 }
+#endif

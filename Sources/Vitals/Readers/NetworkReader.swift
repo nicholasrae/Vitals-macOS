@@ -13,7 +13,7 @@ struct NetworkSample {
 
 final class NetworkReader {
     private var rates = TransferRates<UInt16>()
-    private let store = SCDynamicStoreCreate(nil, "Vitals" as CFString, nil, nil)
+    private let store = SCDynamicStoreCreate(nil, AppIdentity.name as CFString, nil, nil)
 
     func read() -> NetworkSample {
         var list: UnsafeMutablePointer<ifaddrs>?

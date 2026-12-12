@@ -1,3 +1,9 @@
+#if MONITORING_ONLY
+// SwiftPM also builds executable targets during tests. A monitoring build
+// never includes this target in the app or accepts a helper command.
+import Darwin
+exit(EXIT_FAILURE)
+#else
 // Vitals fan helper.
 //
 // Installed setuid-root so Vitals can change fan speeds, which the system only
@@ -129,3 +135,4 @@ case "watch":
 default:
     fail("usage: version | set <fan> <rpm> | auto | watch <pid>")
 }
+#endif

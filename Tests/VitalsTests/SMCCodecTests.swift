@@ -32,6 +32,7 @@ final class SMCCodecTests: XCTestCase {
         XCTAssertNil(SMC.decode([1, 2], type: "ch8*"))
     }
 
+    #if !MONITORING_ONLY
     func testEncodingRoundTrips() throws {
         for (value, type) in [(2400.0, "flt "), (200.0, "ui8 "), (5000.0, "ui16"), (2000.0, "fpe2")] {
             let bytes = try XCTUnwrap(SMC.encode(value, type: type))
@@ -46,4 +47,5 @@ final class SMCCodecTests: XCTestCase {
         XCTAssertNil(SMC.encode(.infinity, type: "ui8 "))
         XCTAssertNil(SMC.encode(1, type: "sp78"))
     }
+    #endif
 }

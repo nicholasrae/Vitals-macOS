@@ -11,7 +11,7 @@ Use fictional device and volume names in examples. Omit serial numbers, account 
 ## Make a change
 
 1. Fork the project and create a branch for one change.
-2. Run `swift test` and `swift test -c release` on macOS. Run `./Scripts/bundle.sh` to check packaging without installing the app.
+2. Run `swift test` and `swift test -c release` on macOS. Also run `swift test -Xswiftc -DMONITORING_ONLY` to cover the read-only variant. Verify local packaging with `./Scripts/bundle.sh` and `./Scripts/bundle.sh --monitoring-only`. Neither command installs the app.
 3. Add a regression test for a bug or a small example for a behavior change. For interface changes, check the combined and separate menu layouts. Include a switch from a tall module back to Overview.
 4. Describe the change, checks you ran, and hardware or macOS versions you could not test.
 

@@ -9,9 +9,21 @@
 
 *Overview and CPU detail with sample data. Controls use the fallback appearance in these previews.*
 
-**Source beta** · macOS 14 or later · Swift and SwiftUI · [MIT license](LICENSE) · No external packages
+**[Download for Mac](https://github.com/nicholasrae/Vitals-macOS/releases/download/v1.0.0-beta.2/Vitals-1.0.0-beta.2-arm64.dmg)** · Apple silicon · macOS 14 or later · [Release notes and checksum](https://github.com/nicholasrae/Vitals-macOS/releases/tag/v1.0.0-beta.2)
+
+Built with Swift and SwiftUI · [MIT license](LICENSE) · No external packages
 
 ## Try it
+
+### Install Vitals Monitor
+
+Open the DMG, drag **Vitals Monitor** to Applications, eject the disk and open the app from Applications. Look in your menu bar. The app has no Dock icon. No Xcode or privileged helper is needed.
+
+The app is signed with Developer ID and notarized by Apple. It displays fan speeds on supported Macs and leaves cooling to macOS. The disk image has a [published SHA-256 checksum](https://github.com/nicholasrae/Vitals-macOS/releases/tag/v1.0.0-beta.2). The signature and notarization ticket apply to the enclosed app.
+
+**Switching from the source build?** Vitals Monitor has its own settings and installs alongside Vitals. If you previously installed the fan helper, use the original Vitals app to select **Automatic**, confirm the reset and remove the helper in **Settings → Sensors** before retiring that copy. Turn off **Open at login** in the old app and quit it to avoid duplicate menu items. Vitals Monitor cannot manage an existing helper.
+
+### Build from source
 
 Install Xcode with its command-line tools. The package uses Swift 5.9 or newer. Xcode 26 or newer enables the Liquid Glass controls on supported versions of macOS.
 
@@ -21,9 +33,12 @@ cd Vitals-macOS
 swift run Vitals
 ```
 
-Look for the readings in the menu bar. Vitals has no Dock icon. Open **Settings → Menu Bar** to choose two readings or give each module its own item. Toggle the optional notch panel under **Settings → Island**. Displays without a notch get a small handle at the top center.
+Open **Settings → Menu Bar** to choose two readings or give each module its own item. Toggle the optional notch panel under **Settings → Island**. Displays without a notch get a small handle at the top center.
 
-For a local app bundle, run `./Scripts/bundle.sh` and open `build/Vitals.app`. To install or update your copy in Applications, run `./Scripts/install.sh` as your usual user. Quit any development copy first. The installer checks the app identity and signature before replacement. These are local, ad hoc signed builds. This beta ships as source code.
+Choose one local build. Both scripts use ad hoc signing for development.
+
+- `./Scripts/bundle.sh --monitoring-only` builds `build/Vitals Monitor.app` with fan controls and SMC writes compiled out. This is the variant used for the download.
+- `./Scripts/bundle.sh` builds `build/Vitals.app` with the experimental fan helper available. To install this version in Applications, quit any development copy and run `./Scripts/install.sh` as your usual user. It checks the app identity and signature before replacement.
 
 ## What you can see
 
@@ -50,7 +65,7 @@ Screenshots can show local IP addresses, running apps, volume names and Bluetoot
 
 ## Fan control is experimental
 
-**Monitoring needs no privileged helper.** Leave fans on **Automatic** for macOS to manage cooling. Manual speeds and custom curves can increase temperatures under load.
+**Fan control is available only in the full source build.** Leave fans on **Automatic** for macOS to manage cooling. Manual speeds and custom curves can increase temperatures under load.
 
 On supported Macs the bundled app offers an optional helper. Installing it requires administrator approval and lets **any account on this Mac** change fan speeds within hardware limits. Avoid installing it on shared Macs. The app installer does not install this helper.
 
@@ -61,6 +76,10 @@ On supported Macs the bundled app offers an optional helper. Installing it requi
 Physical testing so far covers one Apple silicon MacBook Pro. Other models may report different sensor names or lack readings. Treat voltage labels as provisional. Sleep and wake notifications have been tested with real fan hardware. A full physical sleep cycle remains unverified.
 
 ## Uninstall
+
+For the download, turn off **Open at login**, quit Vitals Monitor and move Vitals Monitor.app to the Trash.
+
+For the full source build, follow these steps.
 
 1. If you installed the fan helper, choose **Automatic**, then **Settings → Sensors → Remove…** and approve the macOS prompt. Removing only the app leaves the helper installed.
 2. Turn off **Open at login** under **Settings → General**, quit Vitals, and move Vitals.app to the Trash.

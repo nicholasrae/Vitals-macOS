@@ -1,3 +1,4 @@
+#if !MONITORING_ONLY
 import AppKit
 import Combine
 @testable import Vitals
@@ -248,3 +249,4 @@ final class FanControllerTests: XCTestCase {
         XCTAssertEqual(helper.commands.suffix(2), [["auto"], ["auto"]])
     }
 }
+#endif

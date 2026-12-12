@@ -1,3 +1,4 @@
+#if !MONITORING_ONLY
 import Foundation
 
 typealias HelperResult = (status: Int32, output: String, error: String)
@@ -73,3 +74,4 @@ final class InstalledFanHelper: FanHelperClient {
         return (process.terminationStatus, text(outputData), text(errorData))
     }
 }
+#endif

@@ -13,7 +13,7 @@ struct CombinedPopover: View {
     var body: some View {
         VStack(spacing: 0) {
             if modules.isEmpty {
-                PopoverScaffold(title: "Vitals", symbol: "waveform.path.ecg", headline: "", tint: .gray) {
+                PopoverScaffold(title: AppIdentity.name, symbol: "waveform.path.ecg", headline: "", tint: .gray) {
                     Card(title: "No readings available") {
                         Text("Choose another module in Settings or wait for your readings to return.")
                             .font(.callout)
