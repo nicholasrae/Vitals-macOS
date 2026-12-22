@@ -73,7 +73,7 @@ final class SensorReader {
 
     private func discover() {
         let all = smc.allKeys()
-        temperatureGroups = Self.temperatureGroups(in: all, chip: Self.chipName)
+        temperatureGroups = Self.temperatureGroups(in: all)
 
         let byName = Dictionary(all.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         func named(_ table: [(String, String)]) -> [(name: String, key: SMC.Key)] {
@@ -90,25 +90,7 @@ final class SensorReader {
         fanKeys = Self.discoverFans(byName, read: smc.read)
     }
 
-    private static var chipName: String {
-        var size = 0
-        guard sysctlbyname("machdep.cpu.brand_string", nil, &size, nil, 0) == 0, size > 0 else { return "" }
-        var name = [CChar](repeating: 0, count: size)
-        guard sysctlbyname("machdep.cpu.brand_string", &name, &size, nil, 0) == 0 else { return "" }
-        return String(cString: name)
-    }
-
-    /// M3 chips report performance cores and GPU clusters under the same "Tf" prefix,
-    /// so these need exact names. Key names follow the sensor table in the Stats app.
-    private static let m3CPU: Set<String> = [
-        "Te05", "Te0L", "Te0P", "Te0S",
-        "Tf04", "Tf09", "Tf0A", "Tf0B", "Tf0D", "Tf0E", "Tf44", "Tf49", "Tf4A", "Tf4B", "Tf4D", "Tf4E",
-    ]
-    private static let m3GPU: Set<String> = [
-        "Tf14", "Tf18", "Tf19", "Tf1A", "Tf24", "Tf28", "Tf29", "Tf2A",
-    ]
-
-    static func temperatureGroups(in all: [SMC.Key], chip: String) -> [Group] {
+    static func temperatureGroups(in all: [SMC.Key]) -> [Group] {
         let temperatures = all.filter { $0.name.hasPrefix("T") }
         var groups: [Group] = []
 
@@ -127,9 +109,10 @@ final class SensorReader {
         }
 
         // Apple silicon uses lowercase second letters; fall back to the Intel prefix.
-        let isM3 = chip.hasPrefix("Apple M3")
-        group("CPU", { isM3 && m3CPU.contains($0) }, prefixed("Tp", "Te"), prefixed("TC"))
-        group("GPU", { isM3 && m3GPU.contains($0) }, prefixed("Tg"), prefixed("TG"))
+        // "Tf" is left out on purpose. Some tools list it as M3 CPU and GPU cores, but in
+        // readings recorded on M3 Macs it lags behind the "Tp" and "Tg" sensors under load.
+        group("CPU", prefixed("Tp", "Te"), prefixed("TC"))
+        group("GPU", prefixed("Tg"), prefixed("TG"))
         group("Memory", prefixed("Tm"), prefixed("TM"))
         // Drive sensors are numbered ("TH0x"). "TN" keys hold other hardware's readings and,
         // on some Macs, plain counts that would drag the average down.

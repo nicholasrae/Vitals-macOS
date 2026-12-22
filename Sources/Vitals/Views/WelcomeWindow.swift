@@ -1,19 +1,20 @@
 import AppKit
 import SwiftUI
 
-/// Shown on first launch and whenever the app is opened again. macOS can hide a
-/// menu-bar item when space runs out, and this is then the only way to reach
-/// Settings and Quit.
+/// Shown whenever someone opens the app, running or not, but not when it starts at
+/// login. macOS can hide a menu-bar item when space runs out, and this is then the
+/// only way to reach Settings and Quit.
 final class WelcomeWindow {
     private var window: NSWindow?
 
-    func showOnFirstLaunch() {
-        guard !UserDefaults.standard.bool(forKey: SettingsKey.hasShownWelcome) else { return }
-        show()
+    /// macOS marks the open event when it starts a login item. The event is only
+    /// available while the app finishes launching.
+    static func isLoginLaunch(_ event: NSAppleEventDescriptor?) -> Bool {
+        event?.eventID == AEEventID(kAEOpenApplication)
+            && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
     }
 
     func show() {
-        UserDefaults.standard.set(true, forKey: SettingsKey.hasShownWelcome)
         let window = self.window ?? makeWindow()
         self.window = window
         NSApp.activate()
@@ -34,13 +35,24 @@ final class WelcomeWindow {
         return window
     }
 
-    /// SwiftUI's `openSettings` only works inside a scene, so use the Settings command
-    /// that SwiftUI adds to the app's main menu.
+    /// SwiftUI's `openSettings` only works inside a scene, so run the Settings command in
+    /// the app's main menu. Its title is fixed, but its shortcut can be changed by the user.
     private static func openSettings() {
         NSApp.activate()
         guard let menu = NSApp.mainMenu?.items.first?.submenu,
-              let index = menu.items.firstIndex(where: { $0.keyEquivalent == "," }) else { return }
+              let index = menu.items.firstIndex(where: { $0.title == SettingsCommand.title }) else { return }
         menu.performActionForItem(at: index)
+    }
+}
+
+/// Replaces SwiftUI's own Settings command so that the welcome window knows its title.
+struct SettingsCommand: View {
+    static let title = "Settings…"
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        Button(Self.title) { openSettings() }
+            .keyboardShortcut(",")
     }
 }
 

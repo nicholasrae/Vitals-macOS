@@ -30,7 +30,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if !MONITORING_ONLY
         FanController.shared.attach(to: .shared)
         #endif
-        welcome.showOnFirstLaunch()
+        if !WelcomeWindow.isLoginLaunch(NSAppleEventManager.shared().currentAppleEvent) {
+            welcome.show()
+        }
     }
 
     /// Opening the app again is the way back in when macOS has hidden the menu-bar item.
@@ -102,6 +104,9 @@ struct VitalsApp: App {
 
         Settings {
             SettingsView().environmentObject(Monitor.shared)
+        }
+        .commands {
+            CommandGroup(replacing: .appSettings) { SettingsCommand() }
         }
     }
 
