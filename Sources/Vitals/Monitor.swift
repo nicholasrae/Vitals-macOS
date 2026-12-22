@@ -24,6 +24,7 @@ enum SettingsKey {
     static let islandReadings = "islandReadings"
     static let useFahrenheit = "useFahrenheit"
     static let refreshInterval = "refreshInterval"
+    static let hasShownWelcome = "hasShownWelcome"
 }
 
 /// Which modules this Mac has the hardware for. It changes rarely, so the menu-bar

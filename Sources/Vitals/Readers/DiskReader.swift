@@ -50,6 +50,20 @@ final class DiskReader {
         }
     }
 
+    /// Reading a mounted disk image also reads the drive its file is on, so counting
+    /// both would double the rate. The image's own device is left out.
+    static func isDiskImage(deviceClass: String) -> Bool {
+        // "IOHDIX…" is the older disk image driver.
+        deviceClass.contains("DiskImage") || deviceClass.hasPrefix("IOHDIX")
+    }
+
+    private static func parentClass(of service: io_registry_entry_t) -> String {
+        var parent: io_registry_entry_t = 0
+        guard IORegistryEntryGetParentEntry(service, kIOServicePlane, &parent) == KERN_SUCCESS else { return "" }
+        defer { IOObjectRelease(parent) }
+        return IOObjectCopyClass(parent)?.takeRetainedValue() as String? ?? ""
+    }
+
     /// The registry ID stays with a block storage driver until it detaches.
     private func ioBytes() -> [UInt64: ByteCounters]? {
         var iterator: io_iterator_t = 0
@@ -63,6 +77,7 @@ final class DiskReader {
             let service = IOIteratorNext(iterator)
             if service == 0 { break }
             defer { IOObjectRelease(service) }
+            guard !Self.isDiskImage(deviceClass: Self.parentClass(of: service)) else { continue }
             var id: UInt64 = 0
             guard IORegistryEntryGetRegistryEntryID(service, &id) == KERN_SUCCESS else { continue }
             guard let stats = IORegistryEntryCreateCFProperty(

@@ -18,6 +18,13 @@ elif [[ $# != 0 ]]; then
     exit 2
 fi
 
+# SwiftPM records the oldest supported macOS as the SDK version. macOS then gives the
+# app's standard controls an older look, so record the SDK actually used.
+minimum_macos=14.0
+sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
+build_flags+=(-Xlinker -platform_version -Xlinker macos
+              -Xlinker "$minimum_macos" -Xlinker "$sdk_version")
+
 swift build "${build_flags[@]}"
 BIN_DIR="$(swift build "${build_flags[@]}" --show-bin-path)"
 
@@ -41,6 +48,14 @@ else
     fi
 fi
 
+for binary in "$macos/"*; do
+    recorded="$(otool -l "$binary" | awk '$1 == "sdk" { print $2 }')"
+    if [[ "$recorded" != "$sdk_version" ]]; then
+        echo "$(basename "$binary") does not record macOS SDK $sdk_version." >&2
+        exit 1
+    fi
+done
+
 # Strip SwiftPM debug information, including local source paths, before signing.
 strip -S "$macos/"*
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -55,9 +70,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleShortVersionString</key><string>1.0.0</string>
-    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleVersion</key><string>3</string>
+    <key>VitalsReleaseStage</key><string>beta 3</string>
     <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
-    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSMinimumSystemVersion</key><string>$minimum_macos</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
 </dict>

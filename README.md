@@ -17,7 +17,7 @@ Built with Swift and SwiftUI · [MIT license](LICENSE) · No external packages
 
 ### Install Vitals Monitor
 
-Open the DMG, drag **Vitals Monitor** to Applications, eject the disk and open the app from Applications. Look in your menu bar. The app has no Dock icon. No Xcode or privileged helper is needed.
+Open the DMG, drag **Vitals Monitor** to Applications, eject the disk and open the app from Applications. Look in your menu bar. The app has no Dock icon. If you can’t see it, the menu bar may be full. Quit another menu bar app to make room. No Xcode or privileged helper is needed.
 
 The app is signed with Developer ID and notarized by Apple. It displays fan speeds on supported Macs and leaves cooling to macOS. The disk image has a [published SHA-256 checksum](https://github.com/nicholasrae/Vitals-macOS/releases/tag/v1.0.0-beta.2). The signature and notarization ticket apply to the enclosed app.
 
@@ -34,6 +34,13 @@ swift run Vitals
 ```
 
 Open **Settings → Menu Bar** to choose two readings or give each module its own item. Toggle the optional notch panel under **Settings → Island**. Displays without a notch get a small handle at the top center.
+
+The source is ahead of the beta 2 download. These changes are planned for beta 3 and are not in beta 2:
+
+- Opening Vitals again shows a window with Settings and Quit, even when macOS has hidden the menu bar item.
+- SSD temperature uses only the drive's own sensors, and reads from a mounted disk image count once.
+- M3 Macs have their own CPU and GPU sensor list. It comes from published sensor names and has not been confirmed on an M3. [Reports from M3 owners](CONTRIBUTING.md) are welcome.
+- **Settings → General** shows the app version.
 
 Choose one local build. Both scripts use ad hoc signing for development.
 

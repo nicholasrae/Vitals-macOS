@@ -296,6 +296,9 @@ private struct GeneralSettings: View {
                     Text("To open \(AppIdentity.name) at login, allow it in System Settings.")
                 }
             }
+            Section {
+                LabeledContent("Version", value: AppIdentity.version)
+            }
             if let supportURL = URL(string: "https://ko-fi.com/D1D21UUWPE") {
                 Section {
                     Link(destination: supportURL) {

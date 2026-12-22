@@ -14,4 +14,12 @@ final class ModuleTests: XCTestCase {
         XCTAssertEqual(Module.ordered(first: "gpu", second: "gpu").count, Module.allCases.count)
         XCTAssertEqual(Module.ordered(first: "nope", second: ""), Module.allCases)
     }
+
+    func testVersionIncludesTheReleaseStage() {
+        XCTAssertEqual(AppIdentity.version(from: ["CFBundleShortVersionString": "1.0.0",
+                                                  "VitalsReleaseStage": "beta 3"]), "1.0.0 beta 3")
+        XCTAssertEqual(AppIdentity.version(from: ["CFBundleShortVersionString": "1.0.0",
+                                                  "VitalsReleaseStage": ""]), "1.0.0")
+        XCTAssertEqual(AppIdentity.version(from: [:]), "Development build")
+    }
 }

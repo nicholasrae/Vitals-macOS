@@ -46,9 +46,9 @@ struct SensorSample {
 }
 
 /// Reads temperature, voltage, power and fan sensors from the SMC.
-/// Sensor keys differ between Mac models, so they are discovered once and grouped by prefix.
+/// Sensor keys differ between Mac models, so they are discovered once and grouped by name.
 final class SensorReader {
-    private struct Group {
+    struct Group {
         var name: String
         var keys: [SMC.Key]
     }
@@ -73,28 +73,7 @@ final class SensorReader {
 
     private func discover() {
         let all = smc.allKeys()
-        let temperatures = all.filter { $0.name.hasPrefix("T") }
-
-        func group(_ name: String, _ matches: (String) -> Bool) {
-            let keys = temperatures.filter { matches($0.name) }
-            if !keys.isEmpty { temperatureGroups.append(Group(name: name, keys: keys)) }
-        }
-        /// Apple silicon uses lowercase second letters; fall back to the Intel prefix.
-        func group(_ name: String, silicon: [String], intel: [String]) {
-            let before = temperatureGroups.count
-            group(name) { key in silicon.contains { key.hasPrefix($0) } }
-            if temperatureGroups.count == before {
-                group(name) { key in intel.contains { key.hasPrefix($0) } }
-            }
-        }
-
-        group("CPU", silicon: ["Tp", "Te"], intel: ["TC"])
-        group("GPU", silicon: ["Tg"], intel: ["TG"])
-        group("Memory", silicon: ["Tm"], intel: ["TM"])
-        group("SSD") { $0.hasPrefix("TH") || $0.hasPrefix("TN") }
-        group("Battery") { $0.hasPrefix("TB") && $0.hasSuffix("T") }
-        group("Wireless") { $0.hasPrefix("TW") }
-        group("Palm rest") { $0.hasPrefix("Ts") && $0.hasSuffix("P") }
+        temperatureGroups = Self.temperatureGroups(in: all, chip: Self.chipName)
 
         let byName = Dictionary(all.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         func named(_ table: [(String, String)]) -> [(name: String, key: SMC.Key)] {
@@ -109,6 +88,56 @@ final class SensorReader {
         ])
 
         fanKeys = Self.discoverFans(byName, read: smc.read)
+    }
+
+    private static var chipName: String {
+        var size = 0
+        guard sysctlbyname("machdep.cpu.brand_string", nil, &size, nil, 0) == 0, size > 0 else { return "" }
+        var name = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("machdep.cpu.brand_string", &name, &size, nil, 0) == 0 else { return "" }
+        return String(cString: name)
+    }
+
+    /// M3 chips report performance cores and GPU clusters under the same "Tf" prefix,
+    /// so these need exact names. Key names follow the sensor table in the Stats app.
+    private static let m3CPU: Set<String> = [
+        "Te05", "Te0L", "Te0P", "Te0S",
+        "Tf04", "Tf09", "Tf0A", "Tf0B", "Tf0D", "Tf0E", "Tf44", "Tf49", "Tf4A", "Tf4B", "Tf4D", "Tf4E",
+    ]
+    private static let m3GPU: Set<String> = [
+        "Tf14", "Tf18", "Tf19", "Tf1A", "Tf24", "Tf28", "Tf29", "Tf2A",
+    ]
+
+    static func temperatureGroups(in all: [SMC.Key], chip: String) -> [Group] {
+        let temperatures = all.filter { $0.name.hasPrefix("T") }
+        var groups: [Group] = []
+
+        /// Uses the first rule that matches any key.
+        func group(_ name: String, _ rules: ((String) -> Bool)...) {
+            for matches in rules {
+                let keys = temperatures.filter { matches($0.name) }
+                guard keys.isEmpty else {
+                    groups.append(Group(name: name, keys: keys))
+                    return
+                }
+            }
+        }
+        func prefixed(_ prefixes: String...) -> (String) -> Bool {
+            { key in prefixes.contains { key.hasPrefix($0) } }
+        }
+
+        // Apple silicon uses lowercase second letters; fall back to the Intel prefix.
+        let isM3 = chip.hasPrefix("Apple M3")
+        group("CPU", { isM3 && m3CPU.contains($0) }, prefixed("Tp", "Te"), prefixed("TC"))
+        group("GPU", { isM3 && m3GPU.contains($0) }, prefixed("Tg"), prefixed("TG"))
+        group("Memory", prefixed("Tm"), prefixed("TM"))
+        // Drive sensors are numbered ("TH0x"). "TN" keys hold other hardware's readings and,
+        // on some Macs, plain counts that would drag the average down.
+        group("SSD", { $0.hasPrefix("TH") && $0.dropFirst(2).first?.isNumber == true })
+        group("Battery", { $0.hasPrefix("TB") && $0.hasSuffix("T") })
+        group("Wireless", prefixed("TW"))
+        group("Palm rest", { $0.hasPrefix("Ts") && $0.hasSuffix("P") })
+        return groups
     }
 
     static func discoverFans(_ keys: [String: SMC.Key], read: (SMC.Key) -> Double?) -> [FanKeys] {

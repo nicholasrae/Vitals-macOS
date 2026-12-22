@@ -7,10 +7,21 @@ enum AppIdentity {
     #else
     static let name = "Vitals"
     #endif
+
+    /// "1.0.0 beta 3" from the app bundle, or a note when run with `swift run`.
+    static let version = version(from: Bundle.main.infoDictionary)
+
+    static func version(from info: [String: Any]?) -> String {
+        guard let number = info?["CFBundleShortVersionString"] as? String else { return "Development build" }
+        // macOS wants plain numbers in the version, so the beta label has its own key.
+        guard let stage = info?["VitalsReleaseStage"] as? String, !stage.isEmpty else { return number }
+        return "\(number) \(stage)"
+    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var island: IslandController?
+    private let welcome = WelcomeWindow()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Menu-bar only: no Dock icon, also when launched with `swift run`.
@@ -19,6 +30,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if !MONITORING_ONLY
         FanController.shared.attach(to: .shared)
         #endif
+        welcome.showOnFirstLaunch()
+    }
+
+    /// Opening the app again is the way back in when macOS has hidden the menu-bar item.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        welcome.show()
+        return false
     }
 
     #if !MONITORING_ONLY
