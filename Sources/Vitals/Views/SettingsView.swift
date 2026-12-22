@@ -32,7 +32,31 @@ struct SettingsView: View {
                 .tag(SettingsNavigation.Tab.general)
         }
         .frame(width: 400)
+        .background { FollowsActiveSpace() }
     }
+}
+
+/// Lets Settings open over a full-screen app. SwiftUI marks its Settings window as unable
+/// to share a full-screen Space, so it would open on the desktop, out of sight. SwiftUI
+/// also restores that mark on layout changes, so the window's behavior is observed.
+private struct FollowsActiveSpace: NSViewRepresentable {
+    final class SpaceView: NSView {
+        private var observation: NSKeyValueObservation?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observation = window?.observe(\.collectionBehavior, options: .initial) { window, _ in
+                var behavior = window.collectionBehavior
+                behavior.subtract([.canJoinAllSpaces, .fullScreenNone, .fullScreenPrimary])
+                behavior.formUnion([.moveToActiveSpace, .fullScreenAuxiliary])
+                // Setting it notifies again, so stop once nothing changes.
+                if behavior != window.collectionBehavior { window.collectionBehavior = behavior }
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> SpaceView { SpaceView() }
+    func updateNSView(_ view: SpaceView, context: Context) {}
 }
 
 private extension View {
