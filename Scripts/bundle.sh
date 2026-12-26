@@ -74,6 +74,17 @@ done
 
 # Strip SwiftPM debug information, including local source paths, before signing.
 strip -S "$macos/"*
+
+# Record the finished helper's hash, which the app checks before installing it as root.
+# Signing changes the file, so sign it first and don't sign it again afterwards.
+helper_hash=
+helper_entry=
+if [[ $executable == Vitals ]]; then
+    xattr -c "$macos/VitalsFanHelper"
+    codesign --force --sign - "$macos/VitalsFanHelper"
+    helper_hash="$(shasum -a 256 < "$macos/VitalsFanHelper" | cut -d' ' -f1)"
+    helper_entry="<key>VitalsFanHelperSHA256</key><string>$helper_hash</string>"
+fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -92,16 +103,18 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>$minimum_macos</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
+    $helper_entry
 </dict>
 </plist>
 PLIST
 
 xattr -cr "$APP"
-if [[ $executable == Vitals ]]; then
-    codesign --force --sign - "$macos/VitalsFanHelper"
-fi
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict "$APP"
+if [[ $executable == Vitals && "$(shasum -a 256 < "$macos/VitalsFanHelper" | cut -d' ' -f1)" != "$helper_hash" ]]; then
+    echo "The fan helper changed after its hash was recorded." >&2
+    exit 1
+fi
 mkdir -p build
 rm -rf "build/$name.app"
 ditto --norsrc --noextattr --qtn "$APP" "build/$name.app"
