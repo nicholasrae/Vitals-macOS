@@ -9,7 +9,7 @@
 
 *Overview and CPU detail with sample data. Controls use the fallback appearance in these previews.*
 
-**[Download for Mac](https://github.com/nicholasrae/Vitals-macOS/releases/download/v1.0.0-beta.2/Vitals-1.0.0-beta.2-arm64.dmg)** · Apple silicon · macOS 14 or later · [Release notes and checksum](https://github.com/nicholasrae/Vitals-macOS/releases/tag/v1.0.0-beta.2)
+**[Download for Mac](https://github.com/nicholasrae/Vitals-macOS/releases/download/v1.0.0-beta.3/Vitals-1.0.0-beta.3-arm64.dmg)** · Apple silicon · macOS 14 or later · [Release notes and checksum](https://github.com/nicholasrae/Vitals-macOS/releases/tag/v1.0.0-beta.3)
 
 Built with Swift and SwiftUI · [MIT license](LICENSE) · No external packages
 
@@ -17,9 +17,9 @@ Built with Swift and SwiftUI · [MIT license](LICENSE) · No external packages
 
 ### Install Vitals Monitor
 
-Open the DMG, drag **Vitals Monitor** to Applications, eject the disk and open the app from Applications. Look in your menu bar. The app has no Dock icon. If you can’t see it, the menu bar may be full. Quit another menu bar app to make room. No Xcode or privileged helper is needed.
+Open the DMG, drag **Vitals Monitor** to Applications, eject the disk and open the app from Applications. A small window with Settings and Quit opens, and your readings appear in the menu bar. The app has no Dock icon. If you can’t see the readings, the menu bar may be full. Quit another menu bar app to make room, or open Vitals Monitor again to get the window back. No Xcode or privileged helper is needed.
 
-The app is signed with Developer ID and notarized by Apple. It displays fan speeds on supported Macs and leaves cooling to macOS. The disk image has a [published SHA-256 checksum](https://github.com/nicholasrae/Vitals-macOS/releases/tag/v1.0.0-beta.2). The signature and notarization ticket apply to the enclosed app.
+The app is signed with Developer ID and notarized by Apple. It displays fan speeds on supported Macs and leaves cooling to macOS. The disk image has a [published SHA-256 checksum](https://github.com/nicholasrae/Vitals-macOS/releases/tag/v1.0.0-beta.3). The signature and notarization ticket apply to the enclosed app.
 
 **Switching from the source build?** Vitals Monitor has its own settings and installs alongside Vitals. If you previously installed the fan helper, use the original Vitals app to select **Automatic**, confirm the reset and remove the helper in **Settings → Sensors** before retiring that copy. Turn off **Open at login** in the old app and quit it to avoid duplicate menu items. Vitals Monitor cannot manage an existing helper.
 
@@ -34,12 +34,6 @@ swift run Vitals
 ```
 
 Open **Settings → Menu Bar** to choose two readings or give each module its own item. Toggle the optional notch panel under **Settings → Island**. Displays without a notch get a small handle at the top center.
-
-The source is ahead of the beta 2 download. These changes are planned for beta 3 and are not in beta 2:
-
-- Opening Vitals shows a window with Settings and Quit, whether or not it is already running, in case macOS has hidden the menu bar item. The window stays closed when Vitals starts at login.
-- SSD temperature uses only the drive's own sensors, and reads from a mounted disk image count once.
-- **Settings → General** shows the app version.
 
 Choose one local build. Both scripts use ad hoc signing for development.
 
