@@ -42,8 +42,19 @@ if [[ $executable == Vitals ]]; then
 else
     # Fail closed if a build flag or cached binary reintroduces helper access.
     strings -a "$macos/$executable" > "$staging/strings"
-    if grep -Eq 'VitalsFanHelper|FanHelperClient|FanController|app\.vitals\.fanhelper|PrivilegedHelperTools' "$staging/strings"; then
+    if grep -Eq 'VitalsFanHelper|FanHelperClient|FanController|app\.vitals\.fanhelper|PrivilegedHelperTools|osascript|administrator privileges' "$staging/strings"; then
         echo "Unexpected fan control code in the monitoring build." >&2
+        exit 1
+    fi
+    # Look for the compiled SMC write functions too. The read function must be found,
+    # or a renamed or stripped symbol would let this check pass without checking anything.
+    nm "$macos/$executable" > "$staging/symbols"
+    if ! grep -q 'SMCKit3SMCC4read' "$staging/symbols"; then
+        echo "Can't find the SMC functions to check in the monitoring build." >&2
+        exit 1
+    fi
+    if grep -Eq 'SMCKit3SMCC(5write|6encode)' "$staging/symbols"; then
+        echo "Unexpected SMC write code in the monitoring build." >&2
         exit 1
     fi
 fi
@@ -52,6 +63,11 @@ for binary in "$macos/"*; do
     recorded="$(otool -l "$binary" | awk '$1 == "sdk" { print $2 }')"
     if [[ "$recorded" != "$sdk_version" ]]; then
         echo "$(basename "$binary") does not record macOS SDK $sdk_version." >&2
+        exit 1
+    fi
+    oldest="$(otool -l "$binary" | awk '$1 == "minos" { print $2 }')"
+    if [[ "$oldest" != "$minimum_macos" ]]; then
+        echo "$(basename "$binary") needs macOS ${oldest:-unknown} instead of $minimum_macos." >&2
         exit 1
     fi
 done

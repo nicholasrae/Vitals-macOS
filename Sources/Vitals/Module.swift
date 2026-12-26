@@ -48,7 +48,7 @@ enum Module: String, CaseIterable, Identifiable {
         case .gpu:
             return Format.percent(monitor.gpu.utilization)
         case .memory:
-            return Format.percent(monitor.memory.usedFraction)
+            return monitor.memory.reading
         case .disk:
             return monitor.disk.root.map { Format.percent($0.usedFraction) } ?? "—"
         case .network:

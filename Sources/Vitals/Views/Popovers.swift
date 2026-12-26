@@ -343,32 +343,35 @@ struct MemoryPopover: View {
     var body: some View {
         let memory = monitor.memory
         PopoverScaffold(title: "Memory", symbol: "memorychip",
-                        headline: Format.percent(memory.usedFraction), tint: ModuleTint.memory) {
+                        headline: memory.reading, tint: ModuleTint.memory) {
             Card(title: "Used", detail: historySummary(monitor.memoryHistory)) {
                 Sparkline(values: monitor.memoryHistory, color: ModuleTint.memory, ceiling: 1)
                     .frame(height: 56)
-                Text("\(Format.memory(memory.used)) of \(Format.memory(memory.total))")
+                Text(memory.hasUsage ? "\(Format.memory(memory.used)) of \(Format.memory(memory.total))"
+                                     : "Waiting for memory readings…")
                     .font(.callout).monospacedDigit().foregroundStyle(.secondary)
             }
-            Card {
-                StackedBar(segments: [
-                    (Double(memory.app), ModuleTint.memory),
-                    (Double(memory.wired), .orange),
-                    (Double(memory.compressed), .yellow),
-                    (Double(memory.cached), .gray),
-                    (Double(memory.free), .green),
-                ])
-                .frame(height: 8)
-                .accessibilityLabel("Memory use")
-                .accessibilityValue("\(Format.percent(memory.usedFraction)) used")
-                StatRow(label: "App", value: Format.memory(memory.app), color: ModuleTint.memory)
-                StatRow(label: "Wired", value: Format.memory(memory.wired), color: .orange)
-                StatRow(label: "Compressed", value: Format.memory(memory.compressed), color: .yellow)
-                StatRow(label: "Cached files", value: Format.memory(memory.cached), color: .gray)
-                StatRow(label: "Free", value: Format.memory(memory.free), color: .green)
-                Divider()
-                StatRow(label: "Swap used", value: Format.memory(memory.swapUsed))
-                StatRow(label: "Pressure", value: memory.pressure.rawValue, color: pressureColor(memory.pressure))
+            if memory.hasUsage {
+                Card {
+                    StackedBar(segments: [
+                        (Double(memory.app), ModuleTint.memory),
+                        (Double(memory.wired), .orange),
+                        (Double(memory.compressed), .yellow),
+                        (Double(memory.cached), .gray),
+                        (Double(memory.free), .green),
+                    ])
+                    .frame(height: 8)
+                    .accessibilityLabel("Memory use")
+                    .accessibilityValue("\(Format.percent(memory.usedFraction)) used")
+                    StatRow(label: "App", value: Format.memory(memory.app), color: ModuleTint.memory)
+                    StatRow(label: "Wired", value: Format.memory(memory.wired), color: .orange)
+                    StatRow(label: "Compressed", value: Format.memory(memory.compressed), color: .yellow)
+                    StatRow(label: "Cached files", value: Format.memory(memory.cached), color: .gray)
+                    StatRow(label: "Free", value: Format.memory(memory.free), color: .green)
+                    Divider()
+                    StatRow(label: "Swap used", value: Format.memory(memory.swapUsed))
+                    StatRow(label: "Pressure", value: memory.pressure.rawValue, color: pressureColor(memory.pressure))
+                }
             }
             Card(title: "Top Processes", detail: "Resident memory") {
                 ProcessList(entries: monitor.processes?.topMemory) { Format.memory($0.memory) }

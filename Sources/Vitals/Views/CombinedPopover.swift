@@ -205,6 +205,7 @@ private struct OverviewRow: View {
             return monitor.gpu.gpus.max { $0.utilization < $1.utilization }?.name ?? "Utilization"
         case .memory:
             let memory = monitor.memory
+            guard memory.hasUsage else { return "Sampling…" }
             if memory.pressure != .normal { return "\(memory.pressure.rawValue) pressure" }
             return "\(Format.memory(memory.used)) used"
         case .disk:

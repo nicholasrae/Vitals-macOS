@@ -188,7 +188,7 @@ final class Monitor: ObservableObject {
                 self.sensors = sensors.flatMap { $0.isEmpty ? nil : $0 }
 
                 if cpu.hasUsage { Self.push(cpu.total, to: &self.cpuHistory) }
-                Self.push(memory.usedFraction, to: &self.memoryHistory)
+                if memory.hasUsage { Self.push(memory.usedFraction, to: &self.memoryHistory) }
                 Self.push(network.downRate, to: &self.downHistory)
                 Self.push(network.upRate, to: &self.upHistory)
                 Self.push(disk.readRate, to: &self.readHistory)

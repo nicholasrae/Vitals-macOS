@@ -105,7 +105,7 @@ private struct IslandWings: View {
             if let temperature = monitor.sensors?.headlineTemperature {
                 wing(symbol: "thermometer.medium", text: Format.temperature(temperature), spoken: "Temperature")
             } else {
-                wing(symbol: "memorychip", text: Format.percent(monitor.memory.usedFraction), spoken: "Memory")
+                wing(symbol: "memorychip", text: monitor.memory.reading, spoken: "Memory")
             }
         }
     }
@@ -134,7 +134,7 @@ private struct IslandOverview: View {
                 if !monitor.gpu.gpus.isEmpty {
                     gauge("GPU", monitor.gpu.utilization, ModuleTint.gpu)
                 }
-                gauge("MEM", monitor.memory.usedFraction, ModuleTint.memory)
+                gauge("MEM", monitor.memory.usedFraction, ModuleTint.memory, label: monitor.memory.reading)
                 if let disk = monitor.disk.root {
                     gauge("DISK", disk.usedFraction, ModuleTint.disk)
                 }

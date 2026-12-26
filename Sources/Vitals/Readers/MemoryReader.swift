@@ -14,10 +14,13 @@ struct MemorySample {
     var swapUsed: UInt64 = 0
     var swapTotal: UInt64 = 0
     var pressure: Pressure = .normal
+    /// False until macOS has reported page counts, so an empty sample isn't shown as 0%.
+    var hasUsage = false
 
     var used: UInt64 { min(total, app + wired + compressed) }
     var free: UInt64 { total - min(total, used + cached) }
     var usedFraction: Double { total > 0 ? Double(used) / Double(total) : 0 }
+    var reading: String { hasUsage ? Format.percent(usedFraction) : "—" }
 }
 
 final class MemoryReader {
@@ -44,6 +47,7 @@ final class MemoryReader {
             sample.wired = UInt64(stats.wire_count) * page
             sample.compressed = UInt64(stats.compressor_page_count) * page
             sample.cached = (UInt64(stats.external_page_count) + purgeable) * page
+            sample.hasUsage = true
         }
 
         var swap = xsw_usage()
