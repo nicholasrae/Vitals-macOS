@@ -29,9 +29,27 @@ private final class RecordingHelper: FanHelperClient {
     }
     func stopWatcher() { watcherExited = nil }
 
+    /// While set, that command blocks: a speed until it is interrupted, a reset until released.
+    var blocks: String? {
+        get { lock.withLock { blockedCommand } }
+        set { lock.withLock { blockedCommand = newValue } }
+    }
+    private var blockedCommand: String?
+    let release = DispatchSemaphore(value: 0)
+    func interruptSpeedCommands() {
+        if blocks == "set" { release.signal() }
+    }
+
     func run(_ arguments: [String]) -> HelperResult {
-        lock.withLock {
+        let blocked = lock.withLock {
             history.append(arguments)
+            return arguments.first == blockedCommand
+        }
+        if blocked {
+            _ = release.wait(timeout: .now() + 10)
+            return (15, "", "")
+        }
+        return lock.withLock {
             if arguments == ["auto"] { resetThreads.append(Thread.isMainThread) }
             if arguments == ["auto"], failFirstReset {
                 failFirstReset = false
@@ -180,6 +198,75 @@ final class FanControllerTests: XCTestCase {
         // Each hold checks the watcher synchronously before queuing any writes.
         XCTAssertEqual(helper.watcherChecks, checksBeforeExit)
         XCTAssertEqual(helper.commands, [["set", "1", "5000"], ["auto"]])
+    }
+
+    @MainActor func testSleepStopsASpeedCommandInsteadOfWaitingForIt() async throws {
+        try await waitForHelper()
+        controller.attach(to: updates, sleepCenter: sleepCenter)
+        updates.send((sample, .now()))
+        helper.blocks = "set"
+        controller.setMode(.manual, fans: sample.fans)
+        try await eventually { self.helper.commands.count == 1 }
+        // Would wait for the full timeout if the command weren't stopped.
+        sleepCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
+        XCTAssertEqual(helper.commands, [["set", "1", "2200"], ["auto"]])
+        XCTAssertFalse(controller.restoreFailed)
+        // Stopping the command isn't a fan error, so the speed comes back on wake.
+        await drainMainQueue()
+        XCTAssertNil(controller.errorMessage)
+        XCTAssertEqual(controller.mode, .manual)
+        helper.blocks = nil
+        sleepCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        try await eventually { self.helper.commands.count == 3 }
+        XCTAssertEqual(helper.commands.last, ["set", "1", "2200"])
+    }
+
+    @MainActor func testSleepRetriesAResetThatIsRefusedAtFirst() async throws {
+        try await waitForHelper()
+        controller.attach(to: updates, sleepCenter: sleepCenter)
+        updates.send((sample, .now()))
+        controller.setMode(.curve)
+        try await eventually { self.helper.commands.count == 1 }
+        helper.failFirstReset = true
+        sleepCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
+        XCTAssertEqual(helper.commands, [["set", "1", "5000"], ["auto"], ["auto"]])
+        XCTAssertFalse(controller.restoreFailed)
+        XCTAssertEqual(controller.mode, .curve)
+    }
+
+    @MainActor func testWakeResetsTheFansAfterSleepGaveUpWaiting() async throws {
+        controller = FanController(helper: helper, defaults: defaults, resetTimeout: 0.2)
+        try await waitForHelper()
+        controller.attach(to: updates, sleepCenter: sleepCenter)
+        updates.send((sample, .now()))
+        controller.setMode(.curve)
+        try await eventually { self.helper.commands.count == 1 }
+        helper.blocks = "auto"
+        sleepCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
+        XCTAssertTrue(controller.restoreFailed)
+        helper.blocks = nil
+        sleepCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        XCTAssertTrue(controller.restoring)
+        helper.release.signal()
+        try await eventually { !self.controller.restoring }
+        XCTAssertFalse(controller.restoreFailed)
+        XCTAssertEqual(controller.mode, .automatic)
+        XCTAssertEqual(helper.commands.last, ["auto"])
+    }
+
+    @MainActor func testExitStopsWaitingForAHungResetAndKeepsTheWatcher() async throws {
+        controller = FanController(helper: helper, defaults: defaults, resetTimeout: 0.2)
+        try await waitForHelper()
+        controller.received(sample)
+        controller.setMode(.curve)
+        try await eventually { self.helper.commands.count == 1 }
+        helper.blocks = "auto"
+        let start = Date()
+        controller.restoreAutomaticBeforeExit()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+        XCTAssertTrue(controller.restoreFailed)
+        XCTAssertNotNil(helper.watcherExited, "The watcher must stay to reset the fans after exit")
+        helper.release.signal()
     }
 
     @MainActor func testCurveReleasesOnceOnLossThenResumesOnFreshData() async throws {

@@ -8,6 +8,8 @@ typealias HelperResult = (status: Int32, output: String, error: String)
 protocol FanHelperClient {
     func version() -> String?
     func run(_ arguments: [String]) -> HelperResult
+    /// Stops a running `set` and refuses new ones until the next `auto` starts.
+    func interruptSpeedCommands()
     func startWatcher(onExit: @escaping () -> Void) -> Bool
     func stopWatcher()
 }
@@ -15,10 +17,17 @@ protocol FanHelperClient {
 final class InstalledFanHelper: FanHelperClient {
     static let installedPath = "/Library/PrivilegedHelperTools/app.vitals.fanhelper"
     private static let expectedVersion = "2"
+    private let path: String
     private var watcher: Process?
+    /// Commands run on the controller's queue and are interrupted from the main thread.
+    private let lock = NSLock()
+    private var speedCommand: Process?
+    private var refusesSpeeds = false
+
+    init(path: String = installedPath) { self.path = path }
 
     func version() -> String? {
-        let attributes = try? FileManager.default.attributesOfItem(atPath: Self.installedPath)
+        let attributes = try? FileManager.default.attributesOfItem(atPath: path)
         let owner = (attributes?[.ownerAccountID] as? NSNumber)?.intValue
         let mode = (attributes?[.posixPermissions] as? NSNumber)?.intValue ?? 0
         guard owner == 0, mode & 0o4000 != 0, mode & 0o022 == 0,
@@ -41,7 +50,7 @@ final class InstalledFanHelper: FanHelperClient {
     func startWatcher(onExit: @escaping () -> Void) -> Bool {
         if let watcher { return watcher.isRunning }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: Self.installedPath)
+        process.executableURL = URL(fileURLWithPath: path)
         process.arguments = ["watch", String(ProcessInfo.processInfo.processIdentifier)]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -57,14 +66,39 @@ final class InstalledFanHelper: FanHelperClient {
         return process.isRunning
     }
 
+    func interruptSpeedCommands() {
+        lock.withLock {
+            refusesSpeeds = true
+            speedCommand?.terminate()
+        }
+    }
+
+    /// Starting under the lock leaves no gap in which an interruption could miss a `set`.
+    private func start(_ process: Process) throws {
+        try lock.withLock {
+            switch process.arguments?.first {
+            case "set":
+                if refusesSpeeds { throw CancellationError() }
+                try process.run()
+                speedCommand = process
+            case "auto":
+                refusesSpeeds = false
+                try process.run()
+            default:
+                try process.run()
+            }
+        }
+    }
+
     func run(_ arguments: [String]) -> HelperResult {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: Self.installedPath)
+        process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
         let output = Pipe(), error = Pipe()
         process.standardOutput = output
         process.standardError = error
-        do { try process.run() } catch { return (-1, "", "") }
+        do { try start(process) } catch { return (-1, "", "") }
+        defer { lock.withLock { if speedCommand === process { speedCommand = nil } } }
         let outputData = output.fileHandleForReading.readDataToEndOfFile()
         let errorData = error.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()

@@ -66,6 +66,12 @@ final class FanController: ObservableObject {
     private let queue = DispatchQueue(label: "vitals.fans")
     private let helper: FanHelperClient
     private let defaults: UserDefaults
+    /// Read once at launch, so later changes to the app on disk don't affect it.
+    private let helperHash = FanHelperInstaller.expectedHash(from: Bundle.main.infoDictionary)
+    /// The longest a quit or sleep may wait for the fans to be handed back.
+    private let resetTimeout: TimeInterval
+    /// Goes up when a quit or sleep stops the commands under way, so their failures are ignored.
+    private var interruptions = 0
     private var pendingSpeeds: [Int: DispatchWorkItem] = [:]
     private var lastSensors: SensorSample?
     private var staleReading: DispatchWorkItem?
@@ -80,8 +86,9 @@ final class FanController: ObservableObject {
     private var isAsleep = false
     private var lastWake = DispatchTime(uptimeNanoseconds: 0)
 
-    init(helper: FanHelperClient, defaults: UserDefaults) {
+    init(helper: FanHelperClient, defaults: UserDefaults, resetTimeout: TimeInterval = 5) {
         self.helper = helper
+        self.resetTimeout = resetTimeout
         self.defaults = defaults
         // Process.waitUntilExit can run the main run loop. Running it inline
         // while constructing .shared can re-enter this initializer via SwiftUI.
@@ -227,27 +234,31 @@ final class FanController: ObservableObject {
         return url
     }
 
-    var canInstall: Bool { bundledHelper != nil }
+    /// Only `bundle.sh` records the helper's hash, so `swift run` can't install it.
+    var canInstall: Bool { bundledHelper != nil && helperHash != nil }
 
     // MARK: Install / remove (macOS asks for an administrator password)
 
     func install() {
         guard canManageHelper else { return }
-        guard let helper = bundledHelper else {
+        guard let helper = bundledHelper, let hash = helperHash else {
             errorMessage = "The fan helper is missing from this copy of Vitals."
             return
         }
-        // Stage the new helper before replacing a working version.
-        let script = "/bin/mkdir -p /Library/PrivilegedHelperTools && "
-            + "/usr/bin/install -S -o root -g wheel -m 4755 \(Self.quoted(helper.path)) \(Self.quoted(InstalledFanHelper.installedPath))"
-        runPrivileged(script)
+        // Explain a mismatch without asking for a password. The root step checks again.
+        guard FanHelperInstaller.matches(helper, hash: hash) else {
+            errorMessage = "The fan helper in this copy of Vitals has changed since it was built. Build or install Vitals again."
+            return
+        }
+        runPrivileged(FanHelperInstaller.script(source: helper.path, destination: InstalledFanHelper.installedPath,
+                                                hash: hash))
     }
 
     /// Hands the fans back and removes the helper in one step, so cancelling the
     /// password prompt really does change nothing.
     func uninstall() {
         guard isInstalled, canManageHelper else { return }
-        let path = Self.quoted(InstalledFanHelper.installedPath)
+        let path = FanHelperInstaller.quoted(InstalledFanHelper.installedPath)
         runPrivileged("\(path) auto && /bin/rm -f \(path)") { [weak self] in
             guard let self else { return }
             self.mode = .automatic
@@ -262,15 +273,8 @@ final class FanController: ObservableObject {
     private func runPrivileged(_ shellScript: String, onSuccess: (() -> Void)? = nil) {
         isWorking = true
         errorMessage = nil
-        let escaped = shellScript
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
         queue.async {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            process.arguments = ["-e", "do shell script \"\(escaped)\" with administrator privileges"]
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
+            let process = FanHelperInstaller.process(running: shellScript, asAdministrator: true)
             let succeeded = (try? process.run()) != nil
             if succeeded { process.waitUntilExit() }
             let version = self.helper.version()
@@ -288,10 +292,6 @@ final class FanController: ObservableObject {
                 }
             }
         }
-    }
-
-    private static func quoted(_ path: String) -> String {
-        "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     // MARK: Control
@@ -400,11 +400,13 @@ final class FanController: ObservableObject {
         targets[fan] = Double(speed)
         // A slow helper must not queue an entire slider drag ahead of an auto request.
         pendingSpeeds[fan]?.cancel()
+        let interruptions = interruptions
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             let result = self.helper.run(["set", String(fan), String(speed)])
             guard result.status != 0 else { return }
             DispatchQueue.main.async {
+                guard self.interruptions == interruptions else { return }
                 self.controlFailed(result.error.isEmpty ? "The fan speed couldn’t be changed." : result.error)
             }
         }
@@ -450,19 +452,32 @@ final class FanController: ObservableObject {
     /// Complete the reset before returning from a sleep or exit notification.
     /// DispatchQueue.sync can run inline, where waiting for the helper would
     /// re-enter the main run loop. Only the worker should wait on the process.
+    ///
+    /// A speed command can spend several seconds retrying, so stop it first. The reset
+    /// runs after it on the same serial queue, so that command has ended by then and
+    /// can't take the fans back. If the reset itself hangs, stop waiting but keep the
+    /// watcher, which resets the fans once Vitals has quit.
     private func restoreImmediately() {
         cancelPendingSpeeds()
+        interruptions += 1
+        helper.interruptSpeedCommands()
         restoreID = nil
         targets = [:]
         curveTemperature = nil
         var succeeded = false
+        // The controller may briefly refuse a reset right after a speed command was stopped.
+        let lastRetry = DispatchTime.now() + resetTimeout / 2
         let reset = DispatchWorkItem { [helper] in
             succeeded = helper.run(["auto"]).status == 0
+            while !succeeded, DispatchTime.now() < lastRetry {
+                usleep(100_000)
+                succeeded = helper.run(["auto"]).status == 0
+            }
         }
         queue.async(execute: reset)
-        reset.wait()
-        restoreFailed = !succeeded
-        if succeeded { helper.stopWatcher() }
+        // Read the result only once the reset has finished writing it.
+        restoreFailed = reset.wait(timeout: .now() + resetTimeout) == .timedOut || !succeeded
+        if !restoreFailed { helper.stopWatcher() }
     }
 
     func restoreAutomaticBeforeExit() {
