@@ -42,6 +42,7 @@ Choose one local build. Both scripts use ad hoc signing for development.
 
 ### Changes in source since beta 3
 
+- Select **Don’t show again** to start quietly in the menu bar. Opening the app again while it’s running takes you straight to Settings. To bring the window back, turn on **Settings → General → Show welcome window**.
 - The welcome window can join a full-screen Space. The notch panel follows display changes and uses full names and temperature units for VoiceOver.
 - If a sampling pass stalls for 15 seconds, Vitals marks the affected readings as out of date on the next refresh. Menu labels show a dash until a fresh sample arrives. Disk capacity is checked separately from transfer rates.
 - With Bluetooth enabled, Vitals checks for devices once at startup and refreshes the report when Bluetooth appears in the menu bar, Overview or its detail view. Turning off the module stops further checks.

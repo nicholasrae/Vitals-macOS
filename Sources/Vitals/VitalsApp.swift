@@ -37,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Opening the app again is the way back in when macOS has hidden the menu-bar item.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        welcome.show()
+        welcome.show(reopening: true)
         return false
     }
 

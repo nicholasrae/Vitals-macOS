@@ -1,9 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Shown whenever someone opens the app, running or not, but not when it starts at
-/// login. macOS can hide a menu-bar item when space runs out, and this is then the
-/// only way to reach Settings and Quit.
+/// A deliberate reopen must still reach Settings if macOS hides the menu-bar item.
 final class WelcomeWindow {
     private var window: NSWindow?
 
@@ -17,7 +15,26 @@ final class WelcomeWindow {
             && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
     }
 
-    func show() {
+    enum Presentation { case welcome, settings, none }
+
+    static func presentation(reopening: Bool, defaults: UserDefaults = .standard) -> Presentation {
+        guard defaults.bool(forKey: SettingsKey.hideWelcomeWindow) else { return .welcome }
+        return reopening ? .settings : .none
+    }
+
+    func show(reopening: Bool = false) {
+        switch Self.presentation(reopening: reopening) {
+        case .none:
+            return
+        case .settings:
+            window?.close()
+            Self.openSettings()
+        case .welcome:
+            showWelcomeWindow()
+        }
+    }
+
+    private func showWelcomeWindow() {
         let window = self.window ?? makeWindow()
         self.window = window
         window.collectionBehavior = Self.collectionBehavior
@@ -59,6 +76,7 @@ struct SettingsCommand: View {
 }
 
 struct WelcomeView: View {
+    @AppStorage(SettingsKey.hideWelcomeWindow) private var hideWelcomeWindow = false
     var openSettings: () -> Void
     var close: () -> Void
 
@@ -79,9 +97,12 @@ struct WelcomeView: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text("Can’t see it?").font(.headline)
-                Text("macOS hides items when the menu bar is full, often beside the notch. Quit another menu bar app to make room. Open \(AppIdentity.name) again whenever you need this window.")
+                Text("If the menu bar is full, quit another menu bar app to make room. You can always reopen \(AppIdentity.name) to reach Settings.")
                     .foregroundStyle(.secondary)
             }
+            Toggle("Don’t show again", isOn: $hideWelcomeWindow)
+                .toggleStyle(.checkbox)
+                .help("You can turn this window back on in Settings → General.")
             HStack {
                 Button("Quit") { NSApp.terminate(nil) }
                     .accessibilityLabel("Quit \(AppIdentity.name)")

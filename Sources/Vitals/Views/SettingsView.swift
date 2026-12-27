@@ -281,6 +281,7 @@ private struct SensorSettings: View {
 
 private struct GeneralSettings: View {
     @AppStorage(SettingsKey.refreshInterval) private var refreshInterval = 2.0
+    @AppStorage(SettingsKey.hideWelcomeWindow) private var hideWelcomeWindow = false
 
     @State private var loginStatus = SMAppService.mainApp.status
     @State private var loginError: String?
@@ -322,6 +323,14 @@ private struct GeneralSettings: View {
                 } else if loginStatus == .requiresApproval {
                     Text("To open \(AppIdentity.name) at login, allow it in System Settings.")
                 }
+            }
+            Section {
+                Toggle("Show welcome window", isOn: Binding(
+                    get: { !hideWelcomeWindow },
+                    set: { hideWelcomeWindow = !$0 }
+                ))
+            } footer: {
+                Text("When this is off, opening \(AppIdentity.name) while it’s running takes you straight to Settings.")
             }
             Section {
                 LabeledContent("Version", value: AppIdentity.version)
