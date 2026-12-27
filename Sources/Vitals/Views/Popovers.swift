@@ -30,7 +30,8 @@ struct CPUPopover: View {
 
     var body: some View {
         let cpu = monitor.cpu
-        PopoverScaffold(title: "CPU", symbol: "cpu", headline: Module.cpu.reading(monitor), tint: ModuleTint.cpu) {
+        PopoverScaffold(title: "CPU", symbol: "cpu", headline: Module.cpu.reading(monitor),
+                        tint: ModuleTint.cpu, stale: monitor.isStale) {
             Card(title: "Usage", detail: historySummary(monitor.cpuHistory)) {
                 Sparkline(values: monitor.cpuHistory, color: ModuleTint.cpu, ceiling: 1)
                     .frame(height: 56)
@@ -71,7 +72,7 @@ struct GPUPopover: View {
     var body: some View {
         let gpu = monitor.gpu
         PopoverScaffold(title: "GPU", symbol: "square.stack.3d.up",
-                        headline: Format.percent(gpu.utilization), tint: ModuleTint.gpu) {
+                        headline: Format.percent(gpu.utilization), tint: ModuleTint.gpu, stale: monitor.isStale) {
             Card(title: "Utilization", detail: historySummary(monitor.gpuHistory)) {
                 Sparkline(values: monitor.gpuHistory, color: ModuleTint.gpu, ceiling: 1)
                     .frame(height: 56)
@@ -114,7 +115,7 @@ struct SensorsPopover: View {
         let sensors = monitor.sensors ?? SensorSample()
         PopoverScaffold(title: "Sensors", symbol: "thermometer.medium",
                         headline: sensors.headlineTemperature.map(Format.temperatureWithUnit) ?? "—",
-                        tint: ModuleTint.sensors) {
+                        tint: ModuleTint.sensors, stale: monitor.isStale) {
             if !sensors.temperatures.isEmpty {
                 Card(title: "Temperature") {
                     // Coloured by how hot it is now, so a cool Mac doesn't look alarming.
@@ -136,7 +137,7 @@ struct SensorsPopover: View {
                         FanRow(fan: fan, label: sensors.fans.count == 1 ? "Fan" : "Fan \(fan.id + 1)")
                     }
                     #if !MONITORING_ONLY
-                    FanControls(fans: sensors.fans)
+                    FanControls(fans: monitor.isStale ? [] : sensors.fans)
                     #endif
                 }
             }
@@ -173,6 +174,7 @@ struct FanRow: View {
 
     #if !MONITORING_ONLY
     @ObservedObject private var controller = FanController.shared
+    @EnvironmentObject private var monitor: Monitor
     @State private var sliderValue: Double?
     @State private var pendingApply: DispatchWorkItem?
     #endif
@@ -184,7 +186,7 @@ struct FanRow: View {
             #if MONITORING_ONLY
             speedBar
             #else
-            if controller.mode == .manual, fan.canControl {
+            if controller.mode == .manual, fan.canControl, !monitor.isStale {
                 let value = sliderValue ?? controller.targets[fan.id] ?? fan.rpm
                 Slider(value: Binding(get: { min(fan.maximum, max(fan.minimum, value)) },
                                       set: { sliderValue = $0; applyLater($0) }),
@@ -215,7 +217,7 @@ struct FanRow: View {
     @ViewBuilder
     private var speedBar: some View {
         if fan.maximum > 0 {
-            UsageBar(fraction: fan.fraction, color: .cyan)
+            UsageBar(label: "\(label) speed within range", fraction: fan.fraction, color: .cyan)
         }
     }
 
@@ -343,7 +345,7 @@ struct MemoryPopover: View {
     var body: some View {
         let memory = monitor.memory
         PopoverScaffold(title: "Memory", symbol: "memorychip",
-                        headline: memory.reading, tint: ModuleTint.memory) {
+                        headline: memory.reading, tint: ModuleTint.memory, stale: monitor.isStale) {
             Card(title: "Used", detail: historySummary(monitor.memoryHistory)) {
                 Sparkline(values: monitor.memoryHistory, color: ModuleTint.memory, ceiling: 1)
                     .frame(height: 56)
@@ -396,13 +398,16 @@ struct DiskPopover: View {
     var body: some View {
         let disk = monitor.disk
         PopoverScaffold(title: "Disk", symbol: "internaldrive",
-                        headline: Module.disk.reading(monitor), tint: ModuleTint.disk) {
+                        headline: Module.disk.reading(monitor), tint: ModuleTint.disk, stale: monitor.isStale) {
             Card(title: "Volumes") {
-                if disk.volumes.isEmpty {
+                if monitor.volumesAreStale {
+                    Label("Volume sizes are out of date", systemImage: "clock.badge.exclamationmark")
+                        .font(.callout).foregroundStyle(.orange)
+                } else if disk.volumes.isEmpty {
                     Text(monitor.didReadVolumes ? "Volume information unavailable" : "Reading volume sizes…")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                ForEach(disk.volumes) { volume in
+                ForEach(monitor.volumesAreStale ? [] : disk.volumes) { volume in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text(volume.name).lineLimit(1)
@@ -411,7 +416,7 @@ struct DiskPopover: View {
                                 .monospacedDigit().foregroundStyle(.secondary)
                         }
                         .font(.callout)
-                        UsageBar(fraction: volume.usedFraction,
+                        UsageBar(label: "\(volume.name) space used", fraction: volume.usedFraction,
                                  color: volume.usedFraction > 0.9 ? .red : ModuleTint.disk)
                         Text("\(Format.storage(volume.used)) of \(Format.storage(volume.total)) used")
                             .font(.caption).monospacedDigit().foregroundStyle(.secondary)
@@ -437,7 +442,7 @@ struct NetworkPopover: View {
     var body: some View {
         let network = monitor.network
         PopoverScaffold(title: "Network", symbol: "network",
-                        headline: "↓ " + Format.rate(network.downRate), tint: ModuleTint.network) {
+                        headline: "↓ " + Format.rate(network.downRate), tint: ModuleTint.network, stale: monitor.isStale) {
             Card(title: "Throughput") {
                 RateChart(first: monitor.downHistory, firstColor: ModuleTint.network,
                           second: monitor.upHistory, secondColor: ModuleTint.upload)
@@ -466,7 +471,7 @@ struct BluetoothPopover: View {
         let bluetooth = monitor.bluetooth ?? BluetoothSample()
         PopoverScaffold(title: "Bluetooth", symbol: "dot.radiowaves.left.and.right",
                         headline: bluetooth.isOn ? "\(bluetooth.connected.count) connected" : "Off",
-                        tint: ModuleTint.bluetooth) {
+                        tint: ModuleTint.bluetooth, stale: monitor.bluetoothIsStale) {
             Card(title: "Connected") {
                 if bluetooth.connected.isEmpty {
                     Text(bluetooth.isOn ? "No devices connected" : "Bluetooth is turned off")
@@ -481,11 +486,13 @@ struct BluetoothPopover: View {
                                 Text(battery.label)
                                     .font(.caption).foregroundStyle(.secondary)
                                     .frame(width: 44, alignment: .leading)
-                                UsageBar(fraction: battery.level,
+                                    .accessibilityHidden(true)
+                                UsageBar(label: "\(device.name) \(battery.label) charge", fraction: battery.level,
                                          color: battery.level < 0.2 ? .red : ModuleTint.battery)
                                 Text(Format.percent(battery.level))
                                     .font(.caption).monospacedDigit()
                                     .frame(width: 36, alignment: .trailing)
+                                    .accessibilityHidden(true)
                             }
                         }
                     }
@@ -510,9 +517,10 @@ struct BatteryPopover: View {
     var body: some View {
         let battery = monitor.battery ?? BatterySample()
         PopoverScaffold(title: "Battery", symbol: batterySymbol(battery),
-                        headline: Format.percent(battery.level), tint: ModuleTint.battery) {
+                        headline: Format.percent(battery.level), tint: ModuleTint.battery, stale: monitor.isStale) {
             Card(title: "Charge") {
-                UsageBar(fraction: battery.level, color: battery.level < 0.2 ? .red : ModuleTint.battery)
+                UsageBar(label: "Battery charge", fraction: battery.level,
+                         color: battery.level < 0.2 ? .red : ModuleTint.battery)
                 StatRow(label: "Status", value: status(battery))
                 if let minutes = battery.minutesRemaining {
                     StatRow(label: battery.isCharging ? "Time to full" : "Time remaining",

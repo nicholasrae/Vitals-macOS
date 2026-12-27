@@ -158,7 +158,7 @@ struct ModulePopover: View {
             case .bluetooth: BluetoothPopover()
             }
         }
-        .tracksOpenPopover(module: module)
+        .tracksOpenPopover(.detail(module))
     }
 }
 

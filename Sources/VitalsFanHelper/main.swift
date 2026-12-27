@@ -14,7 +14,7 @@ exit(EXIT_FAILURE)
 //   version              print the helper version
 //   set <fan> <rpm>      hold a fan at a speed (clamped to its limits)
 //   auto                 hand every fan back to macOS
-//   watch <pid>          wait for that process to exit, then do `auto`
+//   watch <pid>          wait for the parent app to exit, then do `auto`
 
 import Darwin
 import Foundation
@@ -30,6 +30,7 @@ func fail(_ message: String, code: Int32 = 1) -> Never {
 struct Fans {
     let smc: SMC
     let count: Int
+    private let parent = FanHelperParent()
 
     init() {
         guard let smc = SMC() else { fail("Can't reach the sensor controller.") }
@@ -53,9 +54,10 @@ struct Fans {
     private func setForced(_ fan: Int, _ forced: Bool) -> Bool {
         if let mode = modeKey(fan) {
             if smc.write(mode, value: forced ? 1 : 0) { return true }
-            guard forced, let unlock = unlockKey, smc.write(unlock, value: 1) else { return false }
+            guard forced, parent.isAlive, let unlock = unlockKey, smc.write(unlock, value: 1) else { return false }
             // After unlocking, the controller can take a few seconds to accept manual mode.
             for _ in 0..<60 {
+                guard parent.isAlive else { return false }
                 if smc.write(mode, value: 1) { return true }
                 usleep(100_000)
             }
@@ -86,11 +88,11 @@ struct Fans {
         }
         // A failed unlock or target write can leave a partial change behind.
         // Restore here even if the caller has already quit.
-        guard setForced(fan, true) else {
+        guard parent.writeWhileAlive({ setForced(fan, true) }) else {
             automatic()
             fail("This Mac refused manual fan mode.", code: 3)
         }
-        guard smc.write(target, bytes: bytes) else {
+        guard parent.writeWhileAlive({ smc.write(target, bytes: bytes) }) else {
             automatic()
             fail("This Mac refused the fan speed.", code: 3)
         }
@@ -129,7 +131,7 @@ case "watch":
     guard arguments.count == 2, let pid = pid_t(arguments[1]), pid > 1 else { fail("usage: watch <pid>") }
     // Safety net: if Vitals quits or crashes while a fan is held, give control back.
     signal(SIGHUP, SIG_IGN)
-    while kill(pid, 0) == 0 || errno == EPERM { sleep(2) }
+    FanHelperParent(pid: pid).waitForExit()
     Fans().automatic()
 
 default:

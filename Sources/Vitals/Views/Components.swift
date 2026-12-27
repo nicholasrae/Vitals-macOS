@@ -133,6 +133,7 @@ struct StatRow: View {
 }
 
 struct UsageBar: View {
+    var label: String
     var fraction: Double
     var color: Color
 
@@ -148,6 +149,7 @@ struct UsageBar: View {
         }
         .frame(height: 6)
         .accessibilityElement()
+        .accessibilityLabel(label)
         .accessibilityValue(Format.percent(fraction))
     }
 }
@@ -273,6 +275,7 @@ struct PopoverScaffold<Content: View>: View {
     var tint: Color
     /// Off where something above already names the view, like the combined tab bar.
     var showsHeader = true
+    var stale = false
     @ViewBuilder var content: Content
 
     @Environment(\.openSettings) private var openSettings
@@ -299,8 +302,15 @@ struct PopoverScaffold<Content: View>: View {
     }
 
     private var readings: some View {
-        VStack(alignment: .leading, spacing: 8) { content }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 8) {
+            if stale {
+                Label("Readings are out of date", systemImage: "clock.badge.exclamationmark")
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.orange)
+            }
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var header: some View {
@@ -314,7 +324,7 @@ struct PopoverScaffold<Content: View>: View {
             Text(title)
                 .font(.headline)
             Spacer()
-            Text(headline)
+            Text(stale ? "—" : headline)
                 .font(.title2.weight(.semibold))
                 .monospacedDigit()
                 .contentTransition(.numericText())
@@ -398,8 +408,8 @@ extension View {
     }
 
     /// Tell the monitor which detail pages are visible, including tab changes.
-    func tracksOpenPopover(module: Module) -> some View {
-        background { PopoverVisibilityView(module: module) }
+    func tracksOpenPopover(_ page: Monitor.Page) -> some View {
+        background { PopoverVisibilityView(page: page) }
     }
 }
 
@@ -423,17 +433,23 @@ private final class WindowAnchor {
 }
 
 private struct PopoverVisibilityView: NSViewRepresentable {
-    var module: Module
+    var page: Monitor.Page
+    @EnvironmentObject private var monitor: Monitor
 
-    func makeNSView(context: Context) -> VisibilityTrackingView { VisibilityTrackingView() }
+    func makeNSView(context: Context) -> VisibilityTrackingView {
+        let view = VisibilityTrackingView()
+        view.monitor = monitor
+        return view
+    }
 
     func updateNSView(_ view: VisibilityTrackingView, context: Context) {
-        guard view.popover.module != module else { return }
-        view.popover.module = module
-        if view.window?.isVisible == true { Monitor.shared.popoverChanged(view.popover) }
+        guard view.popover.page != page else { return }
+        view.popover.page = page
+        if view.window?.isVisible == true { monitor.popoverChanged(view.popover) }
     }
 
     final class VisibilityTrackingView: NSView {
+        weak var monitor: Monitor?
         let popover = Monitor.Popover()
         private var observer: NSObjectProtocol?
 
@@ -447,10 +463,10 @@ private struct PopoverVisibilityView: NSViewRepresentable {
                     forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
                 ) { [weak self] _ in
                     guard let self else { return }
-                    Monitor.shared.popoverChanged(self.popover)
+                    self.monitor?.popoverChanged(self.popover)
                 }
             }
-            Monitor.shared.popoverChanged(popover)
+            monitor?.popoverChanged(popover)
         }
 
         deinit {

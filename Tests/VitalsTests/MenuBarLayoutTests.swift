@@ -21,6 +21,24 @@ final class MenuBarLayoutTests: XCTestCase {
         XCTAssertEqual(height(proposed: 700), ideal, accuracy: 0.5)
     }
 
+    @MainActor func testStaleNoticeFitsInBothMenuLayouts() async {
+        var stalled = SamplingState()
+        XCTAssertTrue(stalled.begin(at: 0))
+        XCTAssertFalse(stalled.begin(at: 15))
+        let monitor = Monitor(sampling: stalled)
+        func checkSize(_ view: some View) {
+            let renderer = ImageRenderer(content: view.fitsMenuBarWindow().environmentObject(monitor))
+            renderer.proposedSize = ProposedViewSize(width: 336, height: 700)
+            renderer.render { size, _ in
+                XCTAssertEqual(size.width, 336, accuracy: 0.5)
+                XCTAssertGreaterThan(size.height, 100)
+                XCTAssertLessThan(size.height, 700)
+            }
+        }
+        checkSize(ModulePopover(module: .network))
+        checkSize(CombinedPopover(modules: [.cpu, .memory, .disk, .network]))
+    }
+
     func testSeparateModeKeepsAnEntryPointWhenLastReadingDisappears() {
         let unavailable = MenuBarLayout(modules: [], first: "bluetooth", second: "gpu", combined: false)
         XCTAssertTrue(unavailable.usesCombinedItem)

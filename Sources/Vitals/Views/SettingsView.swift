@@ -87,12 +87,13 @@ private struct MenuBarSettings: View {
     @AppStorage(SettingsKey.combined) private var combined = true
 
     private var availableModules: [Module] {
-        Module.allCases.filter(availability.contains)
+        // Disabled Bluetooth is never polled, so its toggle must remain reachable.
+        Module.allCases.filter { availability.contains($0) || $0 == .bluetooth }
     }
 
     /// Modules switched on, which are the only ones the two pickers can offer.
     private var shownModules: [Module] {
-        availableModules.filter { isOn($0).wrappedValue }
+        availableModules.filter { availability.contains($0) && isOn($0).wrappedValue }
     }
 
     var body: some View {
@@ -174,7 +175,7 @@ private struct MenuBarSettings: View {
         return Toggle(isOn: binding) {
             Label(module.title, systemImage: module.symbol)
         }
-        .disabled(binding.wrappedValue && visibleCount <= 1)
+        .disabled(binding.wrappedValue && availability.contains(module) && visibleCount <= 1)
     }
 }
 
@@ -256,7 +257,7 @@ private struct SensorSettings: View {
                     }
                 } footer: {
                     if fanController.updateAvailable {
-                        Text("An optional update improves recovery after fan errors. Switch to Automatic before updating or removing the helper.")
+                        Text("The installed helper differs from this build. Switch to Automatic before updating or removing it.")
                     } else {
                         Text("Fan control is experimental. Installing the optional helper lets any account on this Mac change fan speeds. Leave fans on Automatic for macOS to manage cooling.")
                     }
@@ -268,6 +269,9 @@ private struct SensorSettings: View {
             #endif
         }
         .settingsTab()
+        #if !MONITORING_ONLY
+        .tracksOpenPopover(.sensorSettings)
+        #endif
         // Update the menu bar now rather than at the next reading.
         .onChange(of: useFahrenheit) { _, _ in Monitor.shared.refreshLabels() }
     }
@@ -276,7 +280,6 @@ private struct SensorSettings: View {
 // MARK: - General
 
 private struct GeneralSettings: View {
-    @EnvironmentObject private var monitor: Monitor
     @AppStorage(SettingsKey.refreshInterval) private var refreshInterval = 2.0
 
     @State private var loginStatus = SMAppService.mainApp.status
@@ -335,7 +338,7 @@ private struct GeneralSettings: View {
         }
         .settingsTab()
         .onChange(of: refreshInterval) { _, interval in
-            monitor.start(interval: interval)
+            Monitor.shared.start(interval: interval)
         }
         // It can be changed in System Settings → Login Items while Vitals runs.
         .onAppear(perform: refreshLoginStatus)

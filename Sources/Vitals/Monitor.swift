@@ -56,7 +56,12 @@ final class MenuBarLabelState: ObservableObject {
 /// Each sampling tick publishes the fast readings together. Process, volume
 /// and Bluetooth results arrive independently on their own schedules.
 final class Monitor: ObservableObject {
-    static let shared = Monitor()
+    static let shared: Monitor = {
+        let monitor = Monitor()
+        let stored = UserDefaults.standard.double(forKey: SettingsKey.refreshInterval)
+        monitor.start(interval: stored > 0 ? stored : 2)
+        return monitor
+    }()
     static let historyLength = 60
 
     private(set) var cpu = CPUSample()
@@ -93,7 +98,7 @@ final class Monitor: ObservableObject {
     private let cpuReader = CPUReader()
     private let memoryReader = MemoryReader()
     private let diskReader = DiskReader()
-    private let networkReader = NetworkReader()
+    private lazy var networkReader = NetworkReader()
     private let batteryReader = BatteryReader()
     private let processReader = ProcessReader()
     private let gpuReader = GPUReader()
@@ -110,31 +115,46 @@ final class Monitor: ObservableObject {
     private let bluetoothQueue = DispatchQueue(label: "vitals.bluetooth", qos: .utility)
     private let volumeQueue = DispatchQueue(label: "vitals.volumes", qos: .utility)
     private var timer: Timer?
-    private var lastVolumesRead = -TimeInterval.infinity
-    private var lastBluetoothRead = -TimeInterval.infinity
-    private var isSampling = false
+    private var sampling: SamplingState
+    private var volumeSampling: SamplingState
+    private var bluetoothSchedule = BluetoothSchedule()
     private var isReadingProcesses = false
     private var isReadingBluetooth = false
-    private var isReadingVolumes = false
+    var isStale: Bool { sampling.isStale }
+    var volumesAreStale: Bool { volumeSampling.isStale }
+    var bluetoothIsStale: Bool {
+        bluetooth != nil && bluetoothSchedule.isStale(at: ProcessInfo.processInfo.systemUptime)
+    }
 
-    // A view owns its registration. Windows can be kept alive even after
-    // switching from a module back to Overview, so don't retain the view.
+    // Menu labels and the fan controller have dedicated publishers. Only notify
+    // the larger SwiftUI trees while a window displaying readings is open.
+    let objectWillChange = ObservableObjectPublisher()
+    weak var island: IslandState?
+
+    enum Page: Hashable {
+        case overview, detail(Module), sensorSettings
+    }
+
     final class Popover: NSObject {
         weak var window: NSWindow?
-        var module: Module?
+        var page: Page?
     }
     private let popovers = NSHashTable<Popover>.weakObjects()
-    private var visibleModules: Set<Module> {
-        Set(popovers.allObjects.compactMap { $0.window?.isVisible == true ? $0.module : nil })
+    private var visiblePages: Set<Page> {
+        Set(popovers.allObjects.compactMap { $0.window?.isVisible == true ? $0.page : nil })
     }
 
-    init() {
-        let stored = UserDefaults.standard.double(forKey: SettingsKey.refreshInterval)
-        battery = batteryReader.read()
-        gpu = gpuReader.read()
-        updateAvailability()
+    private func refreshViews() {
+        if island?.expanded == true || island?.showsReadings == true || !visiblePages.isEmpty {
+            objectWillChange.send()
+        }
+    }
+
+    /// Constructing a snapshot for a preview or test never starts hardware reads.
+    init(sampling: SamplingState = SamplingState(), volumes: SamplingState = SamplingState()) {
+        self.sampling = sampling
+        volumeSampling = volumes
         refreshLabels()
-        start(interval: stored > 0 ? stored : 2)
     }
 
     func start(interval: TimeInterval) {
@@ -153,15 +173,26 @@ final class Monitor: ObservableObject {
 
     func popoverChanged(_ popover: Popover) {
         popovers.add(popover)
+        // A retained window may have missed several ticks while hidden.
+        // Defer publishing until after the current SwiftUI layout pass.
+        if popover.window?.isVisible == true {
+            DispatchQueue.main.async { [weak self] in self?.refreshViews() }
+        }
         // Opening a tab should fill in details immediately without injecting
         // an extra, potentially very short interval into every rate chart.
-        refreshDetails()
+        if timer != nil { refreshDetails() }
     }
 
     private func sample() {
         refreshDetails()
-        guard !isSampling else { return }
-        isSampling = true
+        let wasStale = isStale
+        guard sampling.begin(at: ProcessInfo.processInfo.systemUptime) else {
+            if isStale != wasStale {
+                refreshViews()
+                refreshLabels()
+            }
+            return
+        }
 
         queue.async { [weak self] in
             guard let self else { return }
@@ -177,7 +208,11 @@ final class Monitor: ObservableObject {
             let sensors = self.sensorReader?.read()
 
             DispatchQueue.main.async {
-                self.objectWillChange.send()
+                self.refreshViews()
+                guard self.sampling.finish(at: ProcessInfo.processInfo.systemUptime) else {
+                    self.refreshLabels()
+                    return
+                }
                 self.cpu = cpu
                 self.memory = memory
                 self.disk.readRate = disk.readRate
@@ -203,15 +238,14 @@ final class Monitor: ObservableObject {
                 #if !MONITORING_ONLY
                 self.sensorUpdates.send((self.sensors, sensorStart))
                 #endif
-                self.isSampling = false
             }
         }
     }
 
     private func refreshDetails() {
         let now = ProcessInfo.processInfo.systemUptime
-        let modules = visibleModules
-        if modules.contains(.cpu) || modules.contains(.memory) {
+        let pages = visiblePages
+        if pages.contains(.detail(.cpu)) || pages.contains(.detail(.memory)) {
             if !isReadingProcesses {
                 isReadingProcesses = true
                 processQueue.async { [weak self] in
@@ -219,8 +253,8 @@ final class Monitor: ObservableObject {
                     let sample = self.processReader.read()
                     DispatchQueue.main.async {
                         self.isReadingProcesses = false
-                        guard !self.visibleModules.isDisjoint(with: [.cpu, .memory]) else { return }
-                        self.objectWillChange.send()
+                        guard !self.visiblePages.isDisjoint(with: [.detail(.cpu), .detail(.memory)]) else { return }
+                        self.refreshViews()
                         self.processes = sample
                     }
                 }
@@ -229,34 +263,42 @@ final class Monitor: ObservableObject {
             processes = nil
         }
 
-        if !isReadingVolumes, now - lastVolumesRead >= (modules.contains(.disk) ? 5 : 30) {
-            isReadingVolumes = true
-            lastVolumesRead = now
+        let wasStale = volumesAreStale
+        if volumeSampling.begin(at: now, minimumInterval: pages.contains(.detail(.disk)) ? 5 : 30) {
             volumeQueue.async { [weak self] in
                 let volumes = DiskReader.volumes()
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
-                    self.isReadingVolumes = false
-                    self.objectWillChange.send()
+                    self.refreshViews()
+                    guard self.volumeSampling.finish(at: ProcessInfo.processInfo.systemUptime) else {
+                        self.refreshLabel(.disk)
+                        return
+                    }
                     self.disk.volumes = volumes
                     self.didReadVolumes = true
                     self.refreshLabel(.disk)
                 }
             }
+        } else if volumesAreStale != wasStale {
+            refreshViews()
+            refreshLabel(.disk)
         }
 
-        let enabled = UserDefaults.standard.object(forKey: SettingsKey.showBluetooth) as? Bool ?? true
-        let interval: TimeInterval = modules.contains(.bluetooth) ? 10 : enabled ? 30 : 300
-        guard !isReadingBluetooth, now - lastBluetoothRead >= interval else { return }
+        guard !isReadingBluetooth,
+              bluetoothSchedule.shouldRead(at: now, defaults: .standard, available: availability.modules,
+                                           overview: pages.contains(.overview),
+                                           detail: pages.contains(.detail(.bluetooth))) else { return }
         isReadingBluetooth = true
-        lastBluetoothRead = now
         bluetoothQueue.async { [weak self] in
             guard let self else { return }
             let sample = self.bluetoothReader.read()
             DispatchQueue.main.async {
                 self.isReadingBluetooth = false
-                self.objectWillChange.send()
+                self.refreshViews()
                 self.bluetooth = sample
+                if sample != nil {
+                    self.bluetoothSchedule.receivedReport(at: ProcessInfo.processInfo.systemUptime)
+                }
                 self.updateAvailability()
                 self.refreshLabel(.bluetooth)
             }
@@ -272,7 +314,7 @@ final class Monitor: ObservableObject {
     private func refreshLabel(_ module: Module) {
         labels[module]?.update(symbol: module.liveSymbol(self), text: module.reading(self),
                                spoken: module.spokenReading(self),
-                               stacked: module == .network
+                               stacked: module == .network && !isStale
                                   ? ["↓" + Format.compactRate(network.downRate), "↑" + Format.compactRate(network.upRate)]
                                   : nil)
     }

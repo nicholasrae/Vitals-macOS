@@ -14,6 +14,12 @@ final class WelcomeWindowTests: XCTestCase {
         return event
     }
 
+    func testWelcomeWindowCanFollowAFullScreenSpace() {
+        let behavior = WelcomeWindow.collectionBehavior
+        XCTAssertTrue(behavior.contains([.moveToActiveSpace, .fullScreenAuxiliary]))
+        XCTAssertTrue(behavior.isDisjoint(with: [.canJoinAllSpaces, .fullScreenNone, .fullScreenPrimary]))
+    }
+
     func testOnlyLoginLaunchesSkipTheWindow() {
         XCTAssertTrue(WelcomeWindow.isLoginLaunch(openEvent(keyAELaunchedAsLogInItem)))
         XCTAssertFalse(WelcomeWindow.isLoginLaunch(openEvent(nil)))

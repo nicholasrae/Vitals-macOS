@@ -7,6 +7,9 @@ import SwiftUI
 final class WelcomeWindow {
     private var window: NSWindow?
 
+    // Reopening should bring the window to the current Space, including a full-screen app.
+    static let collectionBehavior: NSWindow.CollectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+
     /// macOS marks the open event when it starts a login item. The event is only
     /// available while the app finishes launching.
     static func isLoginLaunch(_ event: NSAppleEventDescriptor?) -> Bool {
@@ -17,6 +20,7 @@ final class WelcomeWindow {
     func show() {
         let window = self.window ?? makeWindow()
         self.window = window
+        window.collectionBehavior = Self.collectionBehavior
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
         // An app without a Dock icon isn't always allowed to come forward by itself.
@@ -29,8 +33,6 @@ final class WelcomeWindow {
         window.styleMask = [.titled, .closable]
         window.title = AppIdentity.name
         window.isReleasedWhenClosed = false
-        // Opening the app again brings the window to the Space in use.
-        window.collectionBehavior = .moveToActiveSpace
         window.center()
         return window
     }

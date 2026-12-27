@@ -33,6 +33,8 @@ struct IslandView: View {
                 if state.expanded || state.showsReadings {
                     IslandWings(monitor: monitor, notchWidth: state.notchWidth)
                         .frame(height: state.notchHeight)
+                        // The expanded overview already announces both readings.
+                        .accessibilityHidden(state.expanded)
                         .transition(.opacity)
                 }
                 if state.expanded {
@@ -93,6 +95,29 @@ struct IslandShape: InsettableShape {
     }
 }
 
+/// Wings and gauges share a compact reading and a full description for VoiceOver.
+struct IslandReading {
+    let text: String
+    let spoken: String
+
+    init(_ module: Module, monitor: Monitor) {
+        self.init(module, value: module.reading(monitor), temperature: monitor.sensors?.headlineTemperature,
+                  isStale: monitor.isStale)
+    }
+
+    init(_ module: Module, value: String, temperature: Double? = nil, isStale: Bool = false) {
+        text = isStale ? "—" : value
+        let title = module == .sensors ? "Temperature" : module.title
+        if isStale {
+            spoken = "\(title), out of date"
+        } else if let temperature, module == .sensors, value != "—" {
+            spoken = "\(title), \(Format.temperatureWithUnit(temperature))"
+        } else {
+            spoken = "\(title), \(value == "—" ? "no reading" : value)"
+        }
+    }
+}
+
 /// CPU and temperature either side of the notch.
 private struct IslandWings: View {
     @ObservedObject var monitor: Monitor
@@ -100,25 +125,22 @@ private struct IslandWings: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            wing(symbol: "cpu", text: Module.cpu.reading(monitor), spoken: "CPU")
+            wing(.cpu)
             Spacer(minLength: notchWidth)
-            if let temperature = monitor.sensors?.headlineTemperature {
-                wing(symbol: "thermometer.medium", text: Format.temperature(temperature), spoken: "Temperature")
-            } else {
-                wing(symbol: "memorychip", text: monitor.memory.reading, spoken: "Memory")
-            }
+            wing(monitor.sensors?.headlineTemperature == nil ? .memory : .sensors)
         }
     }
 
-    private func wing(symbol: String, text: String, spoken: String) -> some View {
-        HStack(spacing: 3) {
-            Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
-            Text(text).font(.system(size: 11, weight: .semibold)).monospacedDigit()
+    private func wing(_ module: Module) -> some View {
+        let reading = IslandReading(module, monitor: monitor)
+        return HStack(spacing: 3) {
+            Image(systemName: module.symbol).font(.system(size: 10, weight: .semibold))
+            Text(reading.text).font(.system(size: 11, weight: .semibold)).monospacedDigit()
         }
         .foregroundStyle(.white.opacity(0.9))
         .frame(width: IslandState.wingWidth)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(spoken) \(text)")
+        .accessibilityLabel(reading.spoken)
     }
 }
 
@@ -128,22 +150,31 @@ private struct IslandOverview: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        if monitor.isStale {
+            Label("Readings are out of date", systemImage: "clock.badge.exclamationmark")
+                .font(.callout)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            readings
+        }
+    }
+
+    private var readings: some View {
         VStack(spacing: 10) {
             HStack(spacing: 0) {
-                gauge("CPU", monitor.cpu.total, ModuleTint.cpu, label: Module.cpu.reading(monitor))
+                gauge("CPU", .cpu, monitor.cpu.total)
                 if !monitor.gpu.gpus.isEmpty {
-                    gauge("GPU", monitor.gpu.utilization, ModuleTint.gpu)
+                    gauge("GPU", .gpu, monitor.gpu.utilization)
                 }
-                gauge("MEM", monitor.memory.usedFraction, ModuleTint.memory, label: monitor.memory.reading)
-                if let disk = monitor.disk.root {
-                    gauge("DISK", disk.usedFraction, ModuleTint.disk)
+                gauge("MEM", .memory, monitor.memory.usedFraction)
+                if !monitor.volumesAreStale, let disk = monitor.disk.root {
+                    gauge("DISK", .disk, disk.usedFraction)
                 }
                 if let battery = monitor.battery {
-                    gauge("BAT", battery.level, ModuleTint.battery)
+                    gauge("BAT", .battery, battery.level)
                 }
                 if let temperature = monitor.sensors?.headlineTemperature {
-                    gauge("TEMP", min(1, temperature / 110), ModuleTint.sensors,
-                          label: Format.temperature(temperature))
+                    gauge("TEMP", .sensors, min(1, temperature / 110))
                 }
             }
             HStack(spacing: 14) {
@@ -156,6 +187,7 @@ private struct IslandOverview: View {
                 if let fan = monitor.sensors?.fans.map(\.rpm).max() {
                     Label(fan < 1 ? "Fans off" : String(Int(fan.rounded())) + " rpm", systemImage: "fan")
                         .foregroundStyle(.cyan)
+                        .accessibilityLabel(fan < 1 ? "Fans off" : "Fastest fan, \(Int(fan.rounded())) rpm")
                 }
             }
             .font(.system(size: 11, weight: .medium))
@@ -166,17 +198,17 @@ private struct IslandOverview: View {
         .padding(.bottom, 14)
     }
 
-    private func gauge(_ title: String, _ fraction: Double, _ tint: Color, label: String? = nil) -> some View {
-        let text = label ?? Format.percent(fraction)
+    private func gauge(_ title: String, _ module: Module, _ fraction: Double) -> some View {
+        let reading = IslandReading(module, monitor: monitor)
         return VStack(spacing: 5) {
             ZStack {
                 Circle().stroke(.white.opacity(0.12), lineWidth: 3.5)
                 Circle()
                     .trim(from: 0, to: min(1, max(0.001, fraction)))
-                    .stroke(tint, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                    .stroke(module.tint, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.4), value: fraction)
-                Text(text)
+                Text(reading.text)
                     .font(.system(size: 11, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(.white)
@@ -188,6 +220,6 @@ private struct IslandOverview: View {
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(title) \(text)")
+        .accessibilityLabel(reading.spoken)
     }
 }

@@ -15,20 +15,14 @@ struct ProcessSample {
 
 /// Lists processes through `ps`, which needs no special entitlements.
 final class ProcessReader {
-    func read(limit: Int = 5) -> ProcessSample {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-Aceo", "pid=,pcpu=,rss=,comm="]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        // `ps` prints decimals in the user's locale ("1,5" in many); ask for "1.5".
-        process.environment = ["LC_ALL": "C"]
+    private let command = ReaderCommand()
 
-        do { try process.run() } catch { return ProcessSample() }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return ProcessSample() }
+    func read(limit: Int = 5) -> ProcessSample {
+        // Ask for a period as the decimal separator in every locale.
+        guard let data = command.output("/bin/ps", arguments: ["-Aceo", "pid=,pcpu=,rss=,comm="],
+                                        environment: ["LC_ALL": "C"], timeout: 3) else {
+            return ProcessSample()
+        }
         return Self.parse(String(decoding: data, as: UTF8.self), limit: limit)
     }
 

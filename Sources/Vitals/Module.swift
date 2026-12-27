@@ -37,16 +37,26 @@ enum Module: String, CaseIterable, Identifiable {
 
     /// The icon in the menu bar, which for the battery follows the charge.
     func liveSymbol(_ monitor: Monitor) -> String {
-        self == .battery ? batterySymbol(monitor.battery ?? BatterySample()) : symbol
+        self == .battery && !monitor.isStale ? batterySymbol(monitor.battery ?? BatterySample()) : symbol
+    }
+
+    /// The disk label is capacity, sampled independently from disk throughput.
+    func isStale(_ monitor: Monitor) -> Bool {
+        switch self {
+        case .disk: monitor.volumesAreStale
+        case .bluetooth: monitor.bluetoothIsStale
+        default: monitor.isStale
+        }
     }
 
     /// The short live value shown in the menu bar.
     func reading(_ monitor: Monitor) -> String {
+        guard !isStale(monitor) else { return "—" }
         switch self {
         case .cpu:
             return monitor.cpu.hasUsage ? Format.percent(monitor.cpu.total) : "—"
         case .gpu:
-            return Format.percent(monitor.gpu.utilization)
+            return monitor.gpu.gpus.isEmpty ? "—" : Format.percent(monitor.gpu.utilization)
         case .memory:
             return monitor.memory.reading
         case .disk:
@@ -54,12 +64,13 @@ enum Module: String, CaseIterable, Identifiable {
         case .network:
             return "↓\(Format.compactRate(monitor.network.downRate)) ↑\(Format.compactRate(monitor.network.upRate))"
         case .battery:
-            return Format.percent(monitor.battery?.level ?? 0)
+            return monitor.battery.map { Format.percent($0.level) } ?? "—"
         case .sensors:
             return Format.temperature(monitor.sensors?.headlineTemperature)
         case .bluetooth:
             // Lowest battery among connected devices, or how many are connected.
-            guard let bluetooth = monitor.bluetooth, bluetooth.isOn else { return "Off" }
+            guard let bluetooth = monitor.bluetooth else { return "—" }
+            guard bluetooth.isOn else { return "Off" }
             if let lowest = bluetooth.lowestBattery { return Format.percent(lowest) }
             return "\(bluetooth.connected.count)"
         }
@@ -67,7 +78,8 @@ enum Module: String, CaseIterable, Identifiable {
 
     /// The reading as VoiceOver should speak it.
     func spokenReading(_ monitor: Monitor) -> String {
-        switch self {
+        guard !isStale(monitor) else { return "\(title), out of date" }
+        return switch self {
         case .network:
             "\(title), download \(Format.rate(monitor.network.downRate)), upload \(Format.rate(monitor.network.upRate))"
         case .sensors:
@@ -79,7 +91,8 @@ enum Module: String, CaseIterable, Identifiable {
 
     /// Recent values for a small chart, with a fixed top for percentages.
     func history(_ monitor: Monitor) -> (values: [Double], ceiling: Double?)? {
-        switch self {
+        guard !monitor.isStale else { return nil }
+        return switch self {
         case .cpu: (monitor.cpuHistory, 1)
         case .gpu: (monitor.gpuHistory, 1)
         case .memory: (monitor.memoryHistory, 1)

@@ -73,14 +73,25 @@ final class FanHelperTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
     }
 
+    func testPreflightRejectsLinksAndOversizedFiles() throws {
+        let source = try write("helper", to: "source")
+        let link = folder.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: source)
+        XCTAssertFalse(FanHelperInstaller.matches(link, hash: hash("helper")))
+        let file = try FileHandle(forWritingTo: source)
+        try file.truncate(atOffset: 10_000_001)
+        try file.close()
+        XCTAssertFalse(FanHelperInstaller.matches(source, hash: hash("helper")))
+    }
+
     func testAcceptsOnlyAPlainHash() {
-        let key = FanHelperInstaller.hashKey
         let valid = hash("helper")
-        XCTAssertEqual(FanHelperInstaller.expectedHash(from: [key: valid]), valid)
+        XCTAssertEqual(FanHelperInstaller.validatedHash(valid), valid)
         for bad in ["", "abc", valid + "0", valid.uppercased(), "'; touch /tmp/x; '" + valid.dropFirst(18)] {
-            XCTAssertNil(FanHelperInstaller.expectedHash(from: [key: bad]), bad)
+            XCTAssertNil(FanHelperInstaller.validatedHash(bad), bad)
         }
-        XCTAssertNil(FanHelperInstaller.expectedHash(from: nil))
+        XCTAssertNil(FanHelperInstaller.embeddedHash, "A plain SwiftPM build must not offer helper installation")
+        XCTAssertEqual(FanHelperInstaller.script(source: "source", destination: "dest", hash: "invalid"), "exit 3")
     }
 
     func testInterruptingStopsASpeedCommandAndRefusesMoreUntilReset() throws {

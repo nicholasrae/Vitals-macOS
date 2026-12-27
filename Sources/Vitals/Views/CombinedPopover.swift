@@ -110,11 +110,11 @@ struct OverviewPopover: View {
 
     var body: some View {
         PopoverScaffold(title: "Overview", symbol: "square.grid.2x2", headline: "", tint: .gray,
-                        showsHeader: false) {
+                        showsHeader: false, stale: monitor.isStale) {
             HStack {
                 Text("Overview").font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
-                if monitor.cpu.uptime > 0 {
+                if !monitor.isStale, monitor.cpu.uptime > 0 {
                     Label("Uptime \(Format.uptime(monitor.cpu.uptime))", systemImage: "clock")
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
@@ -131,6 +131,7 @@ struct OverviewPopover: View {
                 }
             }
         }
+        .tracksOpenPopover(.overview)
     }
 
     private func row(_ module: Module) -> some View {
@@ -197,6 +198,7 @@ private struct OverviewRow: View {
 
     /// Add context to percentages without making the user open each tab.
     private var context: String {
+        if module.isStale(monitor) { return "Out of date" }
         switch module {
         case .cpu:
             let count = monitor.cpu.perCore.count
@@ -227,7 +229,7 @@ private struct OverviewRow: View {
 
     /// Network has two rates, so they stack in the same column width as one reading.
     @ViewBuilder private var reading: some View {
-        if module == .network {
+        if module == .network && !monitor.isStale {
             VStack(alignment: .trailing, spacing: -1) {
                 Text("↓" + Format.compactRate(monitor.network.downRate))
                 Text("↑" + Format.compactRate(monitor.network.upRate))

@@ -47,9 +47,9 @@ final class FanController: ObservableObject {
     static let maximumFullSpeed: Double = 95
     static let minimumSpan: Double = 5
 
-    @Published private var installedVersion: String?
-    var isInstalled: Bool { installedVersion != nil }
-    var updateAvailable: Bool { installedVersion == "1" }
+    @Published private var installation: HelperInstallation?
+    var isInstalled: Bool { installation != nil }
+    var updateAvailable: Bool { installation == .updateAvailable }
     @Published private(set) var isWorking = true
     @Published private(set) var mode: Mode = .automatic
     /// Speed most recently sent to each fan, by fan index.
@@ -67,7 +67,7 @@ final class FanController: ObservableObject {
     private let helper: FanHelperClient
     private let defaults: UserDefaults
     /// Read once at launch, so later changes to the app on disk don't affect it.
-    private let helperHash = FanHelperInstaller.expectedHash(from: Bundle.main.infoDictionary)
+    private let helperHash = FanHelperInstaller.embeddedHash
     /// The longest a quit or sleep may wait for the fans to be handed back.
     private let resetTimeout: TimeInterval
     /// Goes up when a quit or sleep stops the commands under way, so their failures are ignored.
@@ -92,11 +92,11 @@ final class FanController: ObservableObject {
         self.defaults = defaults
         // Process.waitUntilExit can run the main run loop. Running it inline
         // while constructing .shared can re-enter this initializer via SwiftUI.
-        queue.async { [weak self] in
-            let version = helper.version()
+        queue.async { [weak self, helperHash] in
+            let installation = helper.installation(expectedHash: helperHash)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.installedVersion = version
+                self.installation = installation
                 self.isWorking = false
                 self.resumeSavedCurveIfReady()
             }
@@ -277,9 +277,9 @@ final class FanController: ObservableObject {
             let process = FanHelperInstaller.process(running: shellScript, asAdministrator: true)
             let succeeded = (try? process.run()) != nil
             if succeeded { process.waitUntilExit() }
-            let version = self.helper.version()
+            let installation = self.helper.installation(expectedHash: self.helperHash)
             DispatchQueue.main.async {
-                self.installedVersion = version
+                self.installation = installation
                 self.isWorking = false
                 if !succeeded || process.terminationStatus != 0 {
                     // Status 1 is also what a cancelled password prompt returns.

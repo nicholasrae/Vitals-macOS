@@ -12,7 +12,7 @@ if [[ $# == 1 && $1 == --monitoring-only ]]; then
     executable=VitalsMonitor
     identifier=app.vitals.Vitals.Monitor
     # Keep the helper and all writable SMC code out of this build.
-    build_flags+=(--product Vitals -Xswiftc -DMONITORING_ONLY --scratch-path .build/monitor)
+    build_flags+=(-Xswiftc -DMONITORING_ONLY --scratch-path .build/monitor)
 elif [[ $# != 0 ]]; then
     echo "Usage: $0 [--monitoring-only]" >&2
     exit 2
@@ -25,7 +25,6 @@ sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
 build_flags+=(-Xlinker -platform_version -Xlinker macos
               -Xlinker "$minimum_macos" -Xlinker "$sdk_version")
 
-swift build "${build_flags[@]}"
 BIN_DIR="$(swift build "${build_flags[@]}" --show-bin-path)"
 
 # File providers can put Finder metadata back between xattr and codesign.
@@ -36,13 +35,24 @@ APP="$staging/$name.app"
 macos="$APP/Contents/MacOS"
 mkdir -p "$macos" "$APP/Contents/Resources"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-cp "$BIN_DIR/Vitals" "$macos/$executable"
 if [[ $executable == Vitals ]]; then
+    # Finalize the helper first. Bind its digest to the app executable, so
+    # replacing the helper and Info.plist cannot change what the app trusts.
+    swift build "${build_flags[@]}" --product VitalsFanHelper
     cp "$BIN_DIR/VitalsFanHelper" "$macos/VitalsFanHelper"
-else
+    strip -S "$macos/VitalsFanHelper"
+    xattr -c "$macos/VitalsFanHelper"
+    codesign --force --sign - "$macos/VitalsFanHelper"
+    helper_hash="$(shasum -a 256 < "$macos/VitalsFanHelper" | cut -d' ' -f1)"
+    printf '%s' "$helper_hash" > "$staging/digest"
+    build_flags+=(-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __vitals_hash -Xlinker "$staging/digest")
+fi
+swift build "${build_flags[@]}" --product Vitals
+cp "$BIN_DIR/Vitals" "$macos/$executable"
+if [[ $executable == VitalsMonitor ]]; then
     # Fail closed if a build flag or cached binary reintroduces helper access.
     strings -a "$macos/$executable" > "$staging/strings"
-    if grep -Eq 'VitalsFanHelper|FanHelperClient|FanController|app\.vitals\.fanhelper|PrivilegedHelperTools|osascript|administrator privileges' "$staging/strings"; then
+    if grep -Eq 'VitalsFanHelper|FanHelperClient|FanController|app\.vitals\.fanhelper|PrivilegedHelperTools|osascript|administrator privileges|writeBytes|Ftst|__vitals_hash|FanHelperParent' "$staging/strings"; then
         echo "Unexpected fan control code in the monitoring build." >&2
         exit 1
     fi
@@ -73,18 +83,8 @@ for binary in "$macos/"*; do
 done
 
 # Strip SwiftPM debug information, including local source paths, before signing.
-strip -S "$macos/"*
+strip -S "$macos/$executable"
 
-# Record the finished helper's hash, which the app checks before installing it as root.
-# Signing changes the file, so sign it first and don't sign it again afterwards.
-helper_hash=
-helper_entry=
-if [[ $executable == Vitals ]]; then
-    xattr -c "$macos/VitalsFanHelper"
-    codesign --force --sign - "$macos/VitalsFanHelper"
-    helper_hash="$(shasum -a 256 < "$macos/VitalsFanHelper" | cut -d' ' -f1)"
-    helper_entry="<key>VitalsFanHelperSHA256</key><string>$helper_hash</string>"
-fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -103,7 +103,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>$minimum_macos</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
-    $helper_entry
 </dict>
 </plist>
 PLIST
@@ -111,9 +110,19 @@ PLIST
 xattr -cr "$APP"
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict "$APP"
-if [[ $executable == Vitals && "$(shasum -a 256 < "$macos/VitalsFanHelper" | cut -d' ' -f1)" != "$helper_hash" ]]; then
-    echo "The fan helper changed after its hash was recorded." >&2
-    exit 1
+if [[ $executable == Vitals ]]; then
+    # Verify the actual signed app, including an incremental rebuild where
+    # SwiftPM might otherwise reuse a binary linked with an older helper.
+    offset="$(otool -l "$macos/Vitals" | awk '
+        $1 == "sectname" { digest = ($2 == "__vitals_hash") }
+        digest && $1 == "offset" { print $2 }
+    ')"
+    if [[ ! "$offset" =~ ^[0-9]+$ ]] ||
+       [[ "$(dd if="$macos/Vitals" bs=1 skip="$offset" count=64 2>/dev/null)" != "$helper_hash" ]] ||
+       [[ "$(shasum -a 256 < "$macos/VitalsFanHelper" | cut -d' ' -f1)" != "$helper_hash" ]]; then
+        echo "The embedded digest does not match the signed fan helper." >&2
+        exit 1
+    fi
 fi
 mkdir -p build
 rm -rf "build/$name.app"

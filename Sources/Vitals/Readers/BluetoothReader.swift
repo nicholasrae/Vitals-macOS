@@ -38,6 +38,7 @@ struct BluetoothSample {
 /// Reads Bluetooth devices from the system's own report. This needs no Bluetooth
 /// permission and includes battery levels for AirPods, keyboards, mice and trackpads.
 final class BluetoothReader {
+    private let command = ReaderCommand()
     private static let batteryKeys: [(key: String, label: String)] = [
         ("device_batteryLevelMain", "Battery"),
         ("device_batteryLevelLeft", "Left"),
@@ -47,16 +48,9 @@ final class BluetoothReader {
 
     /// Returns nil when the report can't be read (for example, no Bluetooth hardware).
     func read() -> BluetoothSample? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
-        process.arguments = ["-json", "-timeout", "10", "SPBluetoothDataType"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
+        let arguments = ["-json", "-timeout", "10", "SPBluetoothDataType"]
+        guard let data = command.output("/usr/sbin/system_profiler", arguments: arguments,
+                                        timeout: 12) else { return nil }
         return Self.parse(data)
     }
 

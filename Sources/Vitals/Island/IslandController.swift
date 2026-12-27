@@ -39,6 +39,7 @@ final class IslandController {
 
     init(monitor: Monitor) {
         self.monitor = monitor
+        monitor.island = state
         let center = NotificationCenter.default
         // Every preference write posts this, so only act when the island's own settings change.
         observers.append(center.addObserver(forName: UserDefaults.didChangeNotification,
@@ -66,13 +67,15 @@ final class IslandController {
     private var lastSettings: (Bool, Bool)?
 
     private func refresh() {
+        // The new geometry supersedes the old animation and its pointer tracking.
+        pendingHover?.cancel()
+        pendingHover = nil
+        cancelCollapse()
         lastSettings = (Self.isEnabled, UserDefaults.standard.bool(forKey: SettingsKey.islandReadings))
         guard Self.isEnabled, let screen = targetScreen else {
             // Start from a clean, collapsed state if it's switched back on later.
-            pendingHover?.cancel()
-            pendingHover = nil
             state.expanded = false
-            panel?.ignoresMouseEvents = false
+            state.showsReadings = false
             panel?.orderOut(nil)
             return
         }
@@ -83,6 +86,8 @@ final class IslandController {
         panel.setFrame(frame(for: state.expanded ? state.expandedSize : state.collapsedSize, on: screen),
                        display: true)
         panel.orderFrontRegardless()
+        let inside = panel.frame.contains(NSEvent.mouseLocation)
+        if state.expanded != inside { hover(inside) }
     }
 
     /// The display with a notch if there is one, otherwise the main display.
@@ -129,6 +134,13 @@ final class IslandController {
     }
 
     private var pendingHover: DispatchWorkItem?
+    private var pendingCollapse: DispatchWorkItem?
+
+    private func cancelCollapse() {
+        pendingCollapse?.cancel()
+        pendingCollapse = nil
+        panel?.ignoresMouseEvents = false
+    }
 
     /// Waits a moment before reacting, so sweeping the pointer across the top of the
     /// screen doesn't flash the island open, and a brief slip outside doesn't close it.
@@ -142,6 +154,7 @@ final class IslandController {
     private func setExpanded(_ expanded: Bool) {
         guard let panel, let screen = panel.screen ?? targetScreen, state.expanded != expanded else { return }
         if expanded {
+            cancelCollapse()
             // Grow the window first so the content has room to animate into.
             panel.setFrame(frame(for: state.expandedSize, on: screen), display: true)
             state.expanded = true
@@ -150,10 +163,11 @@ final class IslandController {
             // Let clicks through at once, then shrink once the collapse animation has
             // finished, so the emptying window never swallows clicks or re-opens.
             panel.ignoresMouseEvents = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            let work = DispatchWorkItem { [weak self] in
                 guard let self, let panel = self.panel else { return }
-                if !self.state.expanded {
-                    panel.setFrame(self.frame(for: self.state.collapsedSize, on: screen), display: true)
+                self.pendingCollapse = nil
+                if let current = panel.screen ?? self.targetScreen {
+                    panel.setFrame(self.frame(for: self.state.collapsedSize, on: current), display: true)
                 }
                 panel.ignoresMouseEvents = false
                 // The pointer may have come back to the notch while clicks passed
@@ -162,6 +176,8 @@ final class IslandController {
                     self.hover(true)
                 }
             }
+            pendingCollapse = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
         }
     }
 }

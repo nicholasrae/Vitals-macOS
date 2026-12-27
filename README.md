@@ -40,6 +40,12 @@ Choose one local build. Both scripts use ad hoc signing for development.
 - `./Scripts/bundle.sh --monitoring-only` builds `build/Vitals Monitor.app` with fan controls and SMC writes compiled out. This is the variant used for the download.
 - `./Scripts/bundle.sh` builds `build/Vitals.app` with the experimental fan helper available. To install this version in Applications, quit any development copy and run `./Scripts/install.sh` as your usual user. It checks the app identity and signature before replacement.
 
+### Changes in source since beta 3
+
+- The welcome window can join a full-screen Space. The notch panel follows display changes and uses full names and temperature units for VoiceOver.
+- If a sampling pass stalls for 15 seconds, Vitals marks the affected readings as out of date on the next refresh. Menu labels show a dash until a fresh sample arrives. Disk capacity is checked separately from transfer rates.
+- With Bluetooth enabled, Vitals checks for devices once at startup and refreshes the report when Bluetooth appears in the menu bar, Overview or its detail view. Turning off the module stops further checks.
+
 ## What you can see
 
 | Module | Details |
@@ -53,7 +59,7 @@ Choose one local build. Both scripts use ad hoc signing for development.
 | Sensors | Temperature groups, fan speeds, power and voltage |
 | Bluetooth | Connected devices, battery levels and paired devices |
 
-Available modules depend on the hardware. Your pins return when a missing module becomes available again. A dash means the reading is unavailable or still sampling. Transfer rates use separate counters for each interface and drive. Session totals reset when Vitals restarts.
+Available modules depend on the hardware. Your pins return when a missing module becomes available again. A dash means the reading is unavailable or still sampling. Transfer rates use separate counters for each interface and drive. Disk rates measure local drives. A mounted disk image counts only through its backing drive, so traffic from a network-hosted image appears under Network. Session totals reset when Vitals restarts.
 
 Change the refresh interval from 1 to 10 seconds in **Settings → General**. Vitals only requests process lists while CPU or Memory details are visible. The interface supports VoiceOver and Reduce Motion.
 
@@ -69,11 +75,13 @@ Screenshots can show local IP addresses, running apps, volume names and Bluetoot
 
 On supported Macs the bundled app offers an optional helper. Installing it requires administrator approval and lets **any account on this Mac** change fan speeds within hardware limits. Avoid installing it on shared Macs. The app installer does not install this helper.
 
+Use a trusted source checkout and build with `./Scripts/bundle.sh`. The full app checks the helper against a digest embedded in the executable, including a second check on the staged copy during installation. This cannot protect against replacement of the entire app. If you already have a different helper installed, choose **Automatic** and use **Settings → Sensors → Update…** to get the bundled crash recovery changes. Older copies of the helper keep their original behavior until updated.
+
 - **Manual** holds a target speed for each controllable fan.
 - **Curve** follows CPU, GPU or the hottest sensor. Choose the temperature range in **Settings → Sensors**.
 - Vitals requests automatic control on quit or sleep. A separate process watches for unexpected exits. A curve releases fans when its source or a required fan disappears, or after 15 seconds without a sample. A failed reset shows **Retry Automatic**.
 
-Physical testing so far covers one Apple silicon MacBook Pro. Other models may report different sensor names or lack readings. Treat voltage labels as provisional. Sleep and wake notifications have been tested with real fan hardware. A full physical sleep cycle remains unverified.
+Physical testing so far covers one Apple silicon MacBook Pro. Other models may report different sensor names or lack readings. Voltage labels and the Memory temperature group are provisional across models. Sleep and wake notifications have been tested with real fan hardware. A full physical sleep cycle remains unverified.
 
 ## Uninstall
 

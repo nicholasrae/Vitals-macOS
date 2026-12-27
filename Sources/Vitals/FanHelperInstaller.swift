@@ -1,6 +1,8 @@
 #if !MONITORING_ONLY
 import CryptoKit
+import Darwin
 import Foundation
+import MachO
 
 /// Builds the root step that installs the fan helper.
 ///
@@ -11,23 +13,42 @@ import Foundation
 ///
 /// This can't detect a copy of Vitals that was replaced as a whole, record included.
 enum FanHelperInstaller {
-    static let hashKey = "VitalsFanHelperSHA256"
+    /// Read the section linked into the running executable, never a sidecar or plist.
+    /// A plain SwiftPM build has no such section and cannot install a helper.
+    static var embeddedHash: String? {
+        let header = #dsohandle.assumingMemoryBound(to: mach_header_64.self)
+        var size: UInt = 0
+        guard let bytes = getsectiondata(header, "__TEXT", "__vitals_hash", &size),
+              size == 64 else { return nil }
+        return validatedHash(String(decoding: UnsafeBufferPointer(start: bytes, count: Int(size)), as: UTF8.self))
+    }
 
-    /// The recorded hash. It becomes part of a root command, so accept nothing but a
-    /// plain SHA-256.
-    static func expectedHash(from info: [String: Any]?) -> String? {
-        guard let hash = info?[hashKey] as? String, hash.utf8.count == 64,
+    /// The digest becomes part of a root command, so accept only plain SHA-256.
+    static func validatedHash(_ hash: String) -> String? {
+        guard hash.utf8.count == 64,
               hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
         return hash
     }
 
+    private static let sizeLimit = 10_000_000
+
     static func matches(_ file: URL, hash: String) -> Bool {
-        guard let data = try? Data(contentsOf: file) else { return false }
+        // Restrict preflight to the same small, regular files that we stage.
+        let fd = open(file.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var info = stat()
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size > 0, info.st_size <= sizeLimit,
+              let data = try? handle.read(upToCount: sizeLimit + 1),
+              data.count == info.st_size else { return false }
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() == hash
     }
 
     /// Any failure leaves an already installed helper as it was.
     static func script(source: String, destination: String, hash: String, owner: String = "root:wheel") -> String {
+        guard validatedHash(hash) != nil else { return "exit 3" }
         let folder = quoted((destination as NSString).deletingLastPathComponent)
         return [
             "set -e",
@@ -38,7 +59,7 @@ enum FanHelperInstaller {
             // Copy only the contents, not the file's attributes or access rules. The limit is
             // far above the helper's size, in case the file was swapped for an endless one.
             "[ -f \(quoted(source)) ]",
-            "/usr/bin/head -c 10000000 \(quoted(source)) > \"$stage/helper\"",
+            "/usr/bin/head -c \(sizeLimit) \(quoted(source)) > \"$stage/helper\"",
             "[ \"$(/usr/bin/shasum -a 256 < \"$stage/helper\")\" = '\(hash)  -' ] || exit 3",
             "/usr/sbin/chown \(owner) \"$stage/helper\"",
             "/bin/chmod 4755 \"$stage/helper\"",

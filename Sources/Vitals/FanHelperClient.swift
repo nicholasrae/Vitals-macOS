@@ -3,10 +3,12 @@ import Foundation
 
 typealias HelperResult = (status: Int32, output: String, error: String)
 
+enum HelperInstallation { case current, updateAvailable }
+
 /// All fan commands go through this boundary. Tests substitute a recorder
 /// so they can exercise controller state transitions without touching hardware.
 protocol FanHelperClient {
-    func version() -> String?
+    func installation(expectedHash: String?) -> HelperInstallation?
     func run(_ arguments: [String]) -> HelperResult
     /// Stops a running `set` and refuses new ones until the next `auto` starts.
     func interruptSpeedCommands()
@@ -26,7 +28,7 @@ final class InstalledFanHelper: FanHelperClient {
 
     init(path: String = installedPath) { self.path = path }
 
-    func version() -> String? {
+    func installation(expectedHash: String?) -> HelperInstallation? {
         let attributes = try? FileManager.default.attributesOfItem(atPath: path)
         let owner = (attributes?[.ownerAccountID] as? NSNumber)?.intValue
         let mode = (attributes?[.posixPermissions] as? NSNumber)?.intValue ?? 0
@@ -35,8 +37,14 @@ final class InstalledFanHelper: FanHelperClient {
             return nil
         }
         let result = run(["version"])
-        return result.status == 0 && ["1", Self.expectedVersion].contains(result.output)
-            ? result.output : nil
+        guard result.status == 0, ["1", Self.expectedVersion].contains(result.output) else { return nil }
+        // Keep the v2 command protocol compatible with older apps. A previous
+        // v2 helper may still use the polling watcher, so compare the binary too.
+        if result.output == "1" { return .updateAvailable }
+        if let expectedHash, !FanHelperInstaller.matches(URL(fileURLWithPath: path), hash: expectedHash) {
+            return .updateAvailable
+        }
+        return .current
     }
 
     func stopWatcher() {

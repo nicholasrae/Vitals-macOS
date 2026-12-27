@@ -18,9 +18,9 @@ private final class RecordingHelper: FanHelperClient {
     private var versionOnMain: Bool?
     var checkedVersionOnMain: Bool? { lock.withLock { versionOnMain } }
 
-    func version() -> String? {
+    func installation(expectedHash: String?) -> HelperInstallation? {
         lock.withLock { versionOnMain = Thread.isMainThread }
-        return "1"
+        return .updateAvailable
     }
     func startWatcher(onExit: @escaping () -> Void) -> Bool {
         watcherChecks += 1
