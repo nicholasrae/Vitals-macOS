@@ -97,8 +97,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleShortVersionString</key><string>1.0.0</string>
-    <key>CFBundleVersion</key><string>3</string>
-    <key>VitalsReleaseStage</key><string>beta 3</string>
+    <key>CFBundleVersion</key><string>4</string>
+    <key>VitalsReleaseStage</key><string>beta 4</string>
     <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
     <key>LSMinimumSystemVersion</key><string>$minimum_macos</string>
     <key>LSUIElement</key><true/>

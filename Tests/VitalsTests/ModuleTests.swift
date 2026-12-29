@@ -17,7 +17,7 @@ final class ModuleTests: XCTestCase {
 
     func testVersionIncludesTheReleaseStage() {
         XCTAssertEqual(AppIdentity.version(from: ["CFBundleShortVersionString": "1.0.0",
-                                                  "VitalsReleaseStage": "beta 3"]), "1.0.0 beta 3")
+                                                  "VitalsReleaseStage": "beta 4"]), "1.0.0 beta 4")
         XCTAssertEqual(AppIdentity.version(from: ["CFBundleShortVersionString": "1.0.0",
                                                   "VitalsReleaseStage": ""]), "1.0.0")
         XCTAssertEqual(AppIdentity.version(from: [:]), "Development build")

@@ -8,7 +8,7 @@ enum AppIdentity {
     static let name = "Vitals"
     #endif
 
-    /// "1.0.0 beta 3" from the app bundle, or a note when run with `swift run`.
+    /// Version and optional release stage from the app bundle, or a note for `swift run`.
     static let version = version(from: Bundle.main.infoDictionary)
 
     static func version(from info: [String: Any]?) -> String {
