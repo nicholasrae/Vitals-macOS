@@ -8,8 +8,21 @@ struct SamplingState {
     private var started: TimeInterval?
     private var lastCompleted: TimeInterval?
     private(set) var isStale = false
+    private var discardInFlight = false
 
-    mutating func begin(at now: TimeInterval, minimumInterval: TimeInterval = 0) -> Bool {
+    /// A late result from before wake must not revive an old sample. Keep
+    /// the slot occupied until the original operation actually returns.
+    mutating func invalidate() {
+        discardInFlight = started != nil
+        isStale = true
+        lastCompleted = nil
+    }
+
+    mutating func begin(at now: TimeInterval, minimumInterval: TimeInterval = 0,
+                        maximumAge: TimeInterval? = nil) -> Bool {
+        if let maximumAge, let lastCompleted, now - lastCompleted >= maximumAge {
+            isStale = true
+        }
         if let started {
             if now - started >= Self.deadline { isStale = true }
             return false
@@ -22,9 +35,35 @@ struct SamplingState {
     mutating func finish(at now: TimeInterval) -> Bool {
         guard let started else { return false }
         self.started = nil
-        isStale = now - started >= Self.deadline
+        isStale = discardInFlight || now - started >= Self.deadline
+        discardInFlight = false
         if !isStale { lastCompleted = now }
         return !isStale
+    }
+}
+
+/// One slot per reader, all decisions on the main thread. A stalled
+/// hardware call can neither stop its neighbors nor create a backlog.
+struct FastSampling {
+    static let modules: [Module] = [.cpu, .memory, .disk, .network, .battery, .gpu, .sensors]
+    private var slots: [Module: SamplingState]
+
+    init(initial: SamplingState = SamplingState()) {
+        slots = Dictionary(uniqueKeysWithValues: Self.modules.map { ($0, initial) })
+    }
+
+    func isStale(_ module: Module) -> Bool { slots[module]?.isStale == true }
+
+    mutating func begin(_ module: Module, at time: TimeInterval) -> Bool {
+        slots[module]?.begin(at: time, maximumAge: SamplingState.deadline) == true
+    }
+
+    mutating func finish(_ module: Module, at time: TimeInterval) -> Bool {
+        slots[module]?.finish(at: time) == true
+    }
+
+    mutating func invalidate() {
+        for module in Self.modules { slots[module]?.invalidate() }
     }
 }
 

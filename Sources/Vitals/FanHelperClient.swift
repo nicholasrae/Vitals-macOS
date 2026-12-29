@@ -20,13 +20,17 @@ final class InstalledFanHelper: FanHelperClient {
     static let installedPath = "/Library/PrivilegedHelperTools/app.vitals.fanhelper"
     private static let expectedVersion = "2"
     private let path: String
+    private let commandTimeout: TimeInterval
     private var watcher: Process?
     /// Commands run on the controller's queue and are interrupted from the main thread.
     private let lock = NSLock()
     private var speedCommand: Process?
     private var refusesSpeeds = false
 
-    init(path: String = installedPath) { self.path = path }
+    init(path: String = installedPath, commandTimeout: TimeInterval = 1.5) {
+        self.path = path
+        self.commandTimeout = commandTimeout
+    }
 
     func installation(expectedHash: String?) -> HelperInstallation? {
         let attributes = try? FileManager.default.attributesOfItem(atPath: path)
@@ -41,7 +45,8 @@ final class InstalledFanHelper: FanHelperClient {
         // Keep the v2 command protocol compatible with older apps. A previous
         // v2 helper may still use the polling watcher, so compare the binary too.
         if result.output == "1" { return .updateAvailable }
-        if let expectedHash, !FanHelperInstaller.matches(URL(fileURLWithPath: path), hash: expectedHash) {
+        guard let expectedHash,
+              FanHelperInstaller.matches(URL(fileURLWithPath: path), hash: expectedHash) else {
             return .updateAvailable
         }
         return .current
@@ -75,26 +80,31 @@ final class InstalledFanHelper: FanHelperClient {
     }
 
     func interruptSpeedCommands() {
-        lock.withLock {
+        let active = lock.withLock {
             refusesSpeeds = true
-            speedCommand?.terminate()
+            return speedCommand
         }
+        if let active, active.isRunning { active.terminate() }
     }
 
-    /// Starting under the lock leaves no gap in which an interruption could miss a `set`.
+    /// Never hold the interruption lock during process launch. Check again
+    /// after launch so an interruption during spawn cannot miss the child.
+    /// The serial worker still waits for its exit before launching any reset.
     private func start(_ process: Process) throws {
-        try lock.withLock {
-            switch process.arguments?.first {
-            case "set":
-                if refusesSpeeds { throw CancellationError() }
-                try process.run()
+        switch process.arguments?.first {
+        case "set":
+            if lock.withLock({ refusesSpeeds }) { throw CancellationError() }
+            try process.run()
+            let interrupted = lock.withLock {
                 speedCommand = process
-            case "auto":
-                refusesSpeeds = false
-                try process.run()
-            default:
-                try process.run()
+                return refusesSpeeds
             }
+            if interrupted && process.isRunning { process.terminate() }
+        case "auto":
+            try process.run()
+            lock.withLock { refusesSpeeds = false }
+        default:
+            try process.run()
         }
     }
 
@@ -102,18 +112,33 @@ final class InstalledFanHelper: FanHelperClient {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
-        let output = Pipe(), error = Pipe()
-        process.standardOutput = output
-        process.standardError = error
+        // The helper returns either a single value or a failure message.
+        // Drain one stream so a full stderr cannot block the child behind stdout.
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
         do { try start(process) } catch { return (-1, "", "") }
         defer { lock.withLock { if speedCommand === process { speedCommand = nil } } }
-        let outputData = output.fileHandleForReading.readDataToEndOfFile()
-        let errorData = error.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        func text(_ data: Data) -> String {
-            String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // The manual-mode unlock loop may take six seconds. Interrupt sooner
+        // on a hand-back. Never let another command start until this child exits.
+        let timeout = arguments.first == "set" ? commandTimeout + 6 : commandTimeout
+        let stop = DispatchWorkItem { [weak process] in
+            if let process, process.isRunning { process.terminate() }
         }
-        return (process.terminationStatus, text(outputData), text(errorData))
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: stop)
+        defer { stop.cancel() }
+
+        var data = Data()
+        while true {
+            let chunk = pipe.fileHandleForReading.availableData
+            if chunk.isEmpty { break }
+            data.append(contentsOf: chunk.prefix(4096 - data.count))
+        }
+        process.waitUntilExit()
+        let message = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let status = process.terminationStatus
+        return status == 0 ? (0, message, "") : (status, "", message)
     }
 }
 #endif

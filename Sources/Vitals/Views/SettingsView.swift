@@ -85,6 +85,7 @@ private struct MenuBarSettings: View {
     @AppStorage(SettingsKey.pinnedFirst) private var pinnedFirst = Module.cpu.rawValue
     @AppStorage(SettingsKey.pinnedSecond) private var pinnedSecond = Module.gpu.rawValue
     @AppStorage(SettingsKey.combined) private var combined = true
+    @AppStorage(SettingsKey.developerView) private var developerView = false
 
     private var availableModules: [Module] {
         // Disabled Bluetooth is never polled, so its toggle must remain reachable.
@@ -110,6 +111,14 @@ private struct MenuBarSettings: View {
                 Text(combined
                      ? "One item shows up to two readings. Open it for an overview and module details."
                      : "Each module gets its own menu-bar item.")
+            }
+
+            if combined {
+                Section {
+                    Toggle("Show Developer View", isOn: $developerView)
+                } footer: {
+                    Text("Adds a terminal tab to the combined item. Groups recognizable tools by process name only while you view it.")
+                }
             }
 
             if !layout.pins.isEmpty {
@@ -245,7 +254,7 @@ private struct SensorSettings: View {
                     .disabled(!fanController.canManageHelper)
                     if fanController.restoring {
                         Text("Returning fans to macOS…")
-                    } else if fanController.restoreFailed || fanController.mode != .automatic {
+                    } else if fanController.restoreFailed || fanController.updateAvailable || fanController.mode != .automatic {
                         LabeledContent("Fan control") {
                             Button(fanController.restoreFailed ? "Retry Automatic" : "Return to Automatic") {
                                 fanController.setMode(.automatic)
@@ -257,12 +266,12 @@ private struct SensorSettings: View {
                     }
                 } footer: {
                     if fanController.updateAvailable {
-                        Text("The installed helper differs from this build. Switch to Automatic before updating or removing it.")
+                        Text("A matching helper is required for manual speeds and curves. Return to Automatic before updating or removing the helper.")
                     } else {
                         Text("Fan control is experimental. Installing the optional helper lets any account on this Mac change fan speeds. Leave fans on Automatic for macOS to manage cooling.")
                     }
                 }
-                if fanController.isInstalled {
+                if fanController.isInstalled && !fanController.updateAvailable {
                     FanCurveSection()
                 }
             }

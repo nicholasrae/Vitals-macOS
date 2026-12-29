@@ -14,7 +14,14 @@ struct BatterySample {
 }
 
 final class BatteryReader {
-    /// Returns nil on Macs without an internal battery.
+    /// Missing fields are distinct from a valid empty battery.
+    static func level(current: Double?, maximum: Double?) -> Double? {
+        guard let current, let maximum, current.isFinite, maximum.isFinite,
+              maximum > 0, (0...maximum).contains(current) else { return nil }
+        return current / maximum
+    }
+
+    /// Returns nil on Macs without a readable internal battery.
     func read() -> BatterySample? {
         guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let sources = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
@@ -24,10 +31,9 @@ final class BatteryReader {
                     .takeUnretainedValue() as? [String: Any],
                   info[kIOPSTypeKey] as? String == kIOPSInternalBatteryType else { continue }
 
-            var sample = BatterySample()
-            let current = info[kIOPSCurrentCapacityKey] as? Double ?? 0
-            let maximum = info[kIOPSMaxCapacityKey] as? Double ?? 100
-            sample.level = maximum > 0 ? min(1, current / maximum) : 0
+            guard let level = Self.level(current: info[kIOPSCurrentCapacityKey] as? Double,
+                                         maximum: info[kIOPSMaxCapacityKey] as? Double) else { continue }
+            var sample = BatterySample(level: level)
             sample.isCharging = info[kIOPSIsChargingKey] as? Bool ?? false
             sample.onACPower = info[kIOPSPowerSourceStateKey] as? String == kIOPSACPowerValue
 
@@ -56,9 +62,9 @@ final class BatteryReader {
             return top ?? batteryData?[key] as? NSNumber
         }
 
-        if let cycles = number("CycleCount") { sample.cycleCount = cycles.intValue }
-        if let raw = number("AppleRawMaxCapacity")?.doubleValue,
-           let design = number("DesignCapacity")?.doubleValue, design > 0 {
+        if let cycles = number("CycleCount")?.intValue, cycles >= 0 { sample.cycleCount = cycles }
+        if let raw = number("AppleRawMaxCapacity")?.doubleValue, raw.isFinite, raw > 0,
+           let design = number("DesignCapacity")?.doubleValue, design.isFinite, design > 0 {
             sample.health = min(1, raw / design)
         }
         // Hundredths of a degree. Zero means "not reported", so leave it empty and let
@@ -66,7 +72,7 @@ final class BatteryReader {
         if let temperature = number("Temperature"), temperature.doubleValue > 100 {
             sample.temperature = temperature.doubleValue / 100
         }
-        if let voltage = number("Voltage"), let amperage = number("Amperage") {
+        if let voltage = number("Voltage"), voltage.doubleValue > 0, let amperage = number("Amperage") {
             // Amperage is signed (negative while discharging) but may be stored unsigned;
             // int64Value reads both forms correctly.
             sample.watts = voltage.doubleValue / 1000 * Double(amperage.int64Value) / 1000

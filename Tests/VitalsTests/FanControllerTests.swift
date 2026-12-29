@@ -14,13 +14,15 @@ private final class RecordingHelper: FanHelperClient {
     var watcherStarts = true
     var watcherExited: (() -> Void)?
     var failFirstReset = false
+    var rejectResets = false
+    var installationState: HelperInstallation? = .current
 
     private var versionOnMain: Bool?
     var checkedVersionOnMain: Bool? { lock.withLock { versionOnMain } }
 
     func installation(expectedHash: String?) -> HelperInstallation? {
         lock.withLock { versionOnMain = Thread.isMainThread }
-        return .updateAvailable
+        return installationState
     }
     func startWatcher(onExit: @escaping () -> Void) -> Bool {
         watcherChecks += 1
@@ -51,7 +53,7 @@ private final class RecordingHelper: FanHelperClient {
         }
         return lock.withLock {
             if arguments == ["auto"] { resetThreads.append(Thread.isMainThread) }
-            if arguments == ["auto"], failFirstReset {
+            if arguments == ["auto"], failFirstReset || rejectResets {
                 failFirstReset = false
                 return (3, "", "Reset refused")
             }
@@ -95,6 +97,7 @@ final class FanControllerTests: XCTestCase {
     }
 
     @MainActor func testInitialVersionCheckRunsOffMainAndGatesCommands() async throws {
+        helper.installationState = .updateAvailable
         XCTAssertTrue(controller.isWorking)
         XCTAssertFalse(controller.isInstalled)
         controller.setMode(.manual, fans: sample.fans)
@@ -130,9 +133,27 @@ final class FanControllerTests: XCTestCase {
         controller.setSpeed(fan: 1, rpm: 3200)
         XCTAssertTrue(controller.targets.isEmpty)
         sleepCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        XCTAssertTrue(controller.targets.isEmpty)
+        updates.send((sample, .now()))
         try await eventually { self.helper.commands.count == 4 }
         XCTAssertEqual(helper.commands, [["set", "1", "2200"], ["set", "1", "3000"],
                                          ["auto"], ["set", "1", "3000"]])
+    }
+
+    @MainActor func testManualDoesNotResumeOnMissingFanAfterWake() async throws {
+        try await waitForHelper()
+        controller.attach(to: updates, sleepCenter: sleepCenter)
+        let old = DispatchTime.now()
+        updates.send((sample, old))
+        controller.setMode(.manual, fans: sample.fans)
+        try await eventually { self.helper.commands.count == 1 }
+        sleepCenter.post(name: NSWorkspace.willSleepNotification, object: nil)
+        sleepCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        updates.send((sample, old))
+        XCTAssertTrue(controller.targets.isEmpty)
+        updates.send((nil, .now()))
+        XCTAssertEqual(controller.mode, .automatic)
+        XCTAssertEqual(helper.commands.compactMap { $0.first }, ["set", "auto"])
     }
 
     @MainActor func testCurveWaitsForPostWakeSampleAndRejectsLatePreSleepSample() async throws {
@@ -217,6 +238,8 @@ final class FanControllerTests: XCTestCase {
         XCTAssertEqual(controller.mode, .manual)
         helper.blocks = nil
         sleepCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        XCTAssertTrue(controller.targets.isEmpty)
+        updates.send((sample, .now()))
         try await eventually { self.helper.commands.count == 3 }
         XCTAssertEqual(helper.commands.last, ["set", "1", "2200"])
     }
@@ -320,7 +343,7 @@ final class FanControllerTests: XCTestCase {
 
     @MainActor func testWatcherExitTriggersHandbackAndFailedResetAllowsRetry() async throws {
         try await waitForHelper()
-        helper.failFirstReset = true
+        helper.rejectResets = true
         controller.received(sample)
         controller.setMode(.curve)
         try await eventually { self.helper.commands.count == 1 }
@@ -330,10 +353,144 @@ final class FanControllerTests: XCTestCase {
         XCTAssertEqual(controller.errorMessage, "Reset refused")
         controller.setMode(.manual, fans: sample.fans)
         XCTAssertEqual(controller.mode, .automatic)
+        XCTAssertEqual(helper.commands.filter { $0 == ["auto"] }.count, 3)
+        helper.rejectResets = false
         controller.setMode(.automatic)
         try await eventually { self.controller.canManageHelper }
         XCTAssertNil(controller.errorMessage)
         XCTAssertEqual(helper.commands.suffix(2), [["auto"], ["auto"]])
+    }
+
+    @MainActor func testMissingManualFanHandsBackAllHoldsAndDoesNotRestart() async throws {
+        try await waitForHelper()
+        var pair = sample
+        pair.fans.append(.init(id: 2, rpm: 3300, minimum: 2000, maximum: 8000))
+        controller.received(pair)
+        controller.setMode(.manual, fans: pair.fans)
+        try await eventually { self.helper.commands.count == 2 }
+        controller.received(sample)
+        try await eventually { self.controller.canManageHelper }
+        controller.received(pair)
+        XCTAssertEqual(helper.commands.compactMap { $0.first }, ["set", "set", "auto"])
+        XCTAssertEqual(controller.mode, .automatic)
+        XCTAssertTrue(controller.targets.isEmpty)
+        XCTAssertNotNil(controller.errorMessage)
+    }
+
+    @MainActor func testOlderHelperAllowsAutomaticButNoManualOrSavedCurve() async throws {
+        helper.installationState = .updateAvailable
+        defaults.set("curve", forKey: SettingsKey.fanMode)
+        controller.attach(to: updates, sleepCenter: sleepCenter)
+        try await waitForHelper()
+        updates.send((sample, .now()))
+        controller.setMode(.manual, fans: sample.fans)
+        controller.setMode(.curve)
+        XCTAssertEqual(controller.mode, .automatic)
+        XCTAssertEqual(helper.watcherChecks, 0)
+        controller.setMode(.automatic)
+        try await eventually { !self.controller.restoring }
+        XCTAssertEqual(helper.commands, [["auto"]])
+    }
+
+    @MainActor func testInterruptedSessionRequiresConfirmationBeforeSavedCurveCanResume() async throws {
+        try await waitForHelper()
+        controller.received(sample)
+        controller.setMode(.curve)
+        try await eventually { self.helper.commands.count == 1 }
+
+        // A new controller in the same suite simulates an unexpected exit. No
+        // previous process can report whether the watcher completed its reset.
+        let replacement = RecordingHelper()
+        controller = FanController(helper: replacement, defaults: defaults)
+        controller.attach(to: updates, sleepCenter: sleepCenter)
+        try await waitForHelper()
+        updates.send((sample, .now()))
+        XCTAssertEqual(controller.mode, .automatic)
+        XCTAssertTrue(controller.restoreFailed)
+        XCTAssertTrue(replacement.commands.isEmpty)
+        controller.setMode(.automatic)
+        try await eventually { self.controller.canManageHelper }
+        XCTAssertEqual(replacement.commands, [["auto"]])
+        XCTAssertNil(controller.errorMessage)
+        controller = FanController(helper: replacement, defaults: defaults)
+        try await waitForHelper()
+        XCTAssertFalse(controller.restoreFailed)
+    }
+
+    @MainActor private func verifyInterruptedSpeed(curve: Bool) async throws {
+        controller = FanController(helper: helper, defaults: defaults, resetTimeout: 0.2)
+        try await waitForHelper()
+        controller.received(sample)
+        controller.setMode(curve ? .curve : .manual, fans: sample.fans)
+        try await eventually { self.helper.commands.count == 1 }
+        helper.blocks = "set"
+        defer { helper.blocks = nil; helper.release.signal() }
+        if curve {
+            controller.received(SensorSample(temperatures: [.init(name: "CPU", value: 99)], fans: sample.fans))
+        } else {
+            controller.setSpeed(fan: 1, rpm: 4000)
+        }
+        try await eventually { self.helper.commands.count == 2 }
+        if curve { controller.received(nil) } else { controller.setMode(.automatic) }
+        try await eventually { !self.controller.restoring }
+        XCTAssertEqual(helper.commands.compactMap { $0.first }, ["set", "set", "auto"])
+        XCTAssertFalse(controller.restoreFailed)
+        XCTAssertNil(controller.errorMessage)
+        XCTAssertNil(helper.watcherExited)
+        XCTAssertTrue(controller.targets.isEmpty)
+    }
+
+    @MainActor func testAutomaticInterruptsRunningSet() async throws {
+        try await verifyInterruptedSpeed(curve: false)
+    }
+
+    @MainActor func testLossOfCurveDataInterruptsRunningSet() async throws {
+        try await verifyInterruptedSpeed(curve: true)
+    }
+
+    @MainActor func testHungAutomaticExposesFailureAndOnlySerializedRetryCanResume() async throws {
+        controller = FanController(helper: helper, defaults: defaults, resetTimeout: 0.2)
+        try await waitForHelper()
+        controller.received(sample)
+        controller.setMode(.manual, fans: sample.fans)
+        try await eventually { self.helper.commands.count == 1 }
+        helper.blocks = "auto"
+        defer { helper.blocks = nil; helper.release.signal() }
+        controller.setMode(.automatic)
+        try await eventually { self.helper.commands.last == ["auto"] }
+        try await eventually { self.controller.restoreFailed && !self.controller.restoring }
+        XCTAssertNotNil(helper.watcherExited)
+        XCTAssertFalse(controller.targets.isEmpty)
+        controller.setMode(.manual, fans: sample.fans)
+        XCTAssertEqual(controller.mode, .automatic)
+        controller.setMode(.automatic)
+        XCTAssertTrue(controller.restoring)
+        // A second timeout window and repeated retries must not queue more
+        // workers. Only one retry gets a full budget after the child exits.
+        try await Task.sleep(nanoseconds: 250_000_000)
+        for _ in 0..<3 { controller.setMode(.automatic) }
+        XCTAssertTrue(controller.restoring)
+        // The delayed command is still running. No second command may race it.
+        XCTAssertEqual(helper.commands.count, 2)
+        helper.blocks = nil
+        helper.release.signal()
+        try await eventually { self.controller.canManageHelper }
+        XCTAssertEqual(helper.commands.suffix(2), [["auto"], ["auto"]])
+        XCTAssertNil(controller.errorMessage)
+        XCTAssertNil(helper.watcherExited)
+    }
+
+    @MainActor func testTransientResetRefusalOnAutomatic() async throws {
+        try await waitForHelper()
+        controller.received(sample)
+        controller.setMode(.manual, fans: sample.fans)
+        try await eventually { self.helper.commands.count == 1 }
+        helper.failFirstReset = true
+        controller.setMode(.automatic)
+        try await eventually { !self.controller.restoring }
+        XCTAssertEqual(helper.commands.suffix(2), [["auto"], ["auto"]])
+        XCTAssertFalse(controller.restoreFailed)
+        XCTAssertNil(controller.errorMessage)
     }
 }
 #endif

@@ -9,20 +9,43 @@ struct NetworkSample {
     var sessionUp: UInt64 = 0
     var interface: String?
     var address: String?
+    var hasReport = false
+    var hasInterfaces = false
+    var hasRates = false
 }
 
 final class NetworkReader {
-    private var rates = TransferRates<UInt16>()
-    private let store = SCDynamicStoreCreate(nil, AppIdentity.name as CFString, nil, nil)
+    /// macOS can reuse an index after an interface disappears.
+    struct Link: Hashable {
+        let name: String
+        let index: UInt16
+    }
+
+    private var rates = TransferRates<Link>()
+    private lazy var store = SCDynamicStoreCreate(nil, AppIdentity.name as CFString, nil, nil)
+
+    func resetBaseline() { rates.resetBaseline() }
+
+    func sample(counters: [Link: ByteCounters]?, at uptime: TimeInterval) -> NetworkSample {
+        guard let counters else {
+            resetBaseline()
+            return NetworkSample(sessionDown: rates.session.input, sessionUp: rates.session.output)
+        }
+        let rate = rates.update(counters, at: uptime)
+        return NetworkSample(downRate: rate.input, upRate: rate.output,
+                             sessionDown: rates.session.input, sessionUp: rates.session.output,
+                             hasReport: true, hasInterfaces: !counters.isEmpty, hasRates: rates.hasRates)
+    }
 
     func read() -> NetworkSample {
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0 else {
-            return NetworkSample(sessionDown: rates.session.input, sessionUp: rates.session.output)
+            return sample(counters: nil, at: ProcessInfo.processInfo.systemUptime)
         }
         defer { freeifaddrs(list) }
 
-        var counters: [UInt16: ByteCounters] = [:]
+        var counters: [Link: ByteCounters] = [:]
+        var complete = true
         var ipv4: [String: String] = [:]
         var ipv6: [String: String] = [:]
         var cursor = list
@@ -38,7 +61,12 @@ final class NetworkReader {
             switch Int32(address.pointee.sa_family) {
             case AF_LINK:
                 let index = UnsafeRawPointer(address).assumingMemoryBound(to: sockaddr_dl.self).pointee.sdl_index
-                counters[index] = Self.byteCounters(index)
+                if let bytes = Self.byteCounters(index) {
+                    counters[Link(name: name, index: index)] = bytes
+                } else {
+                    // An incomplete aggregate should never look like idle traffic.
+                    complete = false
+                }
             case AF_INET where ipv4[name] == nil:
                 ipv4[name] = Self.host(address)
             case AF_INET6 where ipv6[name] == nil:
@@ -51,9 +79,7 @@ final class NetworkReader {
             }
         }
 
-        let rate = rates.update(counters, at: ProcessInfo.processInfo.systemUptime)
-        var sample = NetworkSample(downRate: rate.input, upRate: rate.output,
-                                   sessionDown: rates.session.input, sessionUp: rates.session.output)
+        var sample = self.sample(counters: complete ? counters : nil, at: ProcessInfo.processInfo.systemUptime)
         // Prefer the interface the system routes through, so with Wi-Fi and Ethernet
         // both up the popover names the one actually in use. IPv6-only networks still
         // show an address.

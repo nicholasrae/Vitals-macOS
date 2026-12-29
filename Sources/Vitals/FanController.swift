@@ -2,10 +2,11 @@
 import AppKit
 import Combine
 import Foundation
+import SMCKit
 
 /// Installs and drives the root fan helper. Fans run in one of three modes:
 /// automatic (macOS decides), manual (held at fixed speeds) or curve (speed follows
-/// a temperature). Fans are always handed back to macOS when Vitals quits.
+/// a temperature). A separate watcher requests automatic control if Vitals exits.
 final class FanController: ObservableObject {
     enum Mode: String, CaseIterable, Identifiable {
         case automatic, manual, curve
@@ -58,8 +59,10 @@ final class FanController: ObservableObject {
     @Published private(set) var curveTemperature: Double?
     @Published private(set) var errorMessage: String?
 
-    @Published private var restoreID: UUID?
-    var restoring: Bool { restoreID != nil }
+    @Published private var activeReset: AutomaticReset?
+    private var timedOutReset: AutomaticReset?
+    @Published private var retryRequested = false
+    var restoring: Bool { activeReset != nil || retryRequested }
     @Published private(set) var restoreFailed = false
     var canManageHelper: Bool { mode == .automatic && !isWorking && !restoring && !restoreFailed }
 
@@ -68,9 +71,11 @@ final class FanController: ObservableObject {
     private let defaults: UserDefaults
     /// Read once at launch, so later changes to the app on disk don't affect it.
     private let helperHash = FanHelperInstaller.embeddedHash
-    /// The longest a quit or sleep may wait for the fans to be handed back.
+    /// Pending until the app confirms an automatic reset. The watcher cannot
+    /// report back to an app that crashed, so treat the next launch conservatively.
+    private static let pendingRecoveryKey = "fanRecoveryPending"
     private let resetTimeout: TimeInterval
-    /// Goes up when a quit or sleep stops the commands under way, so their failures are ignored.
+    /// Ignore errors from interrupted commands, including late completions.
     private var interruptions = 0
     private var pendingSpeeds: [Int: DispatchWorkItem] = [:]
     private var lastSensors: SensorSample?
@@ -98,6 +103,7 @@ final class FanController: ObservableObject {
                 guard let self else { return }
                 self.installation = installation
                 self.isWorking = false
+                self.checkPendingRecovery()
                 self.resumeSavedCurveIfReady()
             }
         }
@@ -164,10 +170,20 @@ final class FanController: ObservableObject {
         resumeSavedCurveIfReady()
     }
 
+    private func checkPendingRecovery() {
+        guard defaults.bool(forKey: Self.pendingRecoveryKey) else { return }
+        defaults.set(Mode.automatic.rawValue, forKey: SettingsKey.fanMode)
+        restoreFailed = isInstalled
+        errorMessage = isInstalled
+            ? "Automatic fan control was not confirmed last time. Retry Automatic before changing speeds."
+            : "Automatic fan control was not confirmed last time. The fan helper is unavailable."
+    }
+
     // Discovery and subscription can finish in either order. Viewing Settings
     // alone must never start fan control without an active sensor subscription.
     private func resumeSavedCurveIfReady() {
-        guard sensorSubscription != nil, isInstalled, !isWorking, mode == .automatic,
+        guard sensorSubscription != nil, installation == .current, !isWorking, !restoreFailed,
+              mode == .automatic,
               defaults.string(forKey: SettingsKey.fanMode) == Mode.curve.rawValue else { return }
         mode = .curve
         followCurve(lastSensors)
@@ -203,11 +219,10 @@ final class FanController: ObservableObject {
             }
             switch self.mode {
             case .manual:
-                // Hold the speeds chosen before sleep again.
-                for (fan, rpm) in self.targetsBeforeSleep.sorted(by: { $0.key < $1.key }) {
-                    self.send(fan: fan, rpm: rpm)
-                }
-                if self.targetsBeforeSleep.isEmpty { self.mode = .automatic }
+                // Never issue a hold based only on a pre-sleep fan roster.
+                guard !self.targetsBeforeSleep.isEmpty else { self.mode = .automatic; return }
+                self.scheduleExpiry()
+                return
             case .curve:
                 // Start from a fresh reading rather than the one from before sleep.
                 self.curveTemperature = nil
@@ -289,6 +304,7 @@ final class FanController: ObservableObject {
                     // outlive an upgrade or removal.
                     self.helper.stopWatcher()
                     onSuccess?()
+                    self.checkPendingRecovery()
                 }
             }
         }
@@ -298,20 +314,21 @@ final class FanController: ObservableObject {
 
     func setMode(_ newMode: Mode, fans: [FanReading] = []) {
         guard isInstalled, !isWorking, !isAsleep, !restoring,
-              newMode == .automatic || !restoreFailed else { return }
+              newMode == .automatic || (!restoreFailed && !updateAvailable) else { return }
         let controllable = fans.filter(\.canControl)
         if newMode == .manual {
             guard !controllable.isEmpty, Set(targets.keys).isSubset(of: controllable.map(\.id)) else { return }
         }
         defaults.set(newMode == .curve ? Mode.curve.rawValue : Mode.automatic.rawValue,
                                   forKey: SettingsKey.fanMode)
+        targetsBeforeSleep = [:]
         mode = newMode
         curveTemperature = nil
         errorMessage = nil
         requiredFans = Set(targets.keys)
         switch newMode {
         case .automatic:
-            if !targets.isEmpty || restoreFailed { handBack() }
+            if !targets.isEmpty || restoreFailed || updateAvailable { handBack() }
         case .manual:
             for fan in controllable {
                 send(fan: fan.id, rpm: min(fan.maximum, max(fan.minimum, fan.rpm)))
@@ -339,19 +356,36 @@ final class FanController: ObservableObject {
         guard !isAsleep else { return }
         lastSensors = sensors
         staleReading?.cancel()
-        guard sensors != nil else {
-            followCurve(nil)
-            return
+        if sensors != nil { scheduleExpiry() }
+        if mode == .manual, !targetsBeforeSleep.isEmpty {
+            let saved = targetsBeforeSleep
+            targetsBeforeSleep = [:]
+            let fans = sensors?.fans.filter(\.canControl) ?? []
+            guard Set(saved.keys).isSubset(of: fans.map(\.id)) else {
+                controlFailed("A controlled fan is unavailable after wake. Manual control stopped.")
+                return
+            }
+            for fan in fans {
+                if let speed = saved[fan.id] {
+                    send(fan: fan.id, rpm: min(fan.maximum, max(fan.minimum, speed)))
+                }
+            }
         }
+        if mode == .manual, !targets.isEmpty {
+            let available = sensors?.fans.filter(\.canControl).map(\.id) ?? []
+            if !Set(targets.keys).isSubset(of: available) {
+                controlFailed("A controlled fan is unavailable. Manual control stopped.")
+            }
+        }
+        followCurve(sensors)
+    }
+
+    private func scheduleExpiry() {
         // A stalled reader won't deliver a nil sample. Discard the last one
         // after the longest refresh interval (10 s) plus scheduling slack.
-        let expiry = DispatchWorkItem { [weak self] in
-            self?.lastSensors = nil
-            self?.followCurve(nil)
-        }
+        let expiry = DispatchWorkItem { [weak self] in self?.received(nil) }
         staleReading = expiry
         DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: expiry)
-        followCurve(sensors)
     }
 
     /// A nil result means all held fans must be released. Remember the hardware
@@ -388,7 +422,7 @@ final class FanController: ObservableObject {
     }
 
     private func send(fan: Int, rpm: Double) {
-        guard mode != .automatic, isInstalled, !isWorking, !isAsleep, !restoring, !restoreFailed,
+        guard mode != .automatic, installation == .current, !isWorking, !isAsleep, !restoring, !restoreFailed,
               let speed = UInt16(exactly: rpm.rounded()) else { return }
         guard helper.startWatcher(onExit: { [weak self] in
             guard let self, !self.targets.isEmpty else { return }
@@ -396,6 +430,11 @@ final class FanController: ObservableObject {
         }) else {
             controlFailed("Couldn’t start fan recovery. Manual control is unavailable.")
             return
+        }
+        if targets.isEmpty {
+            defaults.set(true, forKey: Self.pendingRecoveryKey)
+            // A manual selection may precede the first delivered sample.
+            if mode == .manual && lastSensors == nil { scheduleExpiry() }
         }
         targets[fan] = Double(speed)
         // A slow helper must not queue an entire slider drag ahead of an auto request.
@@ -427,57 +466,87 @@ final class FanController: ObservableObject {
         if !targets.isEmpty { handBack() }
     }
 
-    private func handBack() {
-        guard !restoring else { return }
-        cancelPendingSpeeds()
-        let id = UUID()
-        restoreID = id
-        targets = [:]
-        queue.async {
-            let result = self.helper.run(["auto"])
-            DispatchQueue.main.async {
-                // A sleep or exit reset may have superseded this result.
-                guard self.restoreID == id else { return }
-                self.restoreID = nil
-                self.restoreFailed = result.status != 0
-                if self.restoreFailed {
-                    self.errorMessage = result.error.isEmpty ? "Couldn’t return the fans to automatic." : result.error
-                } else {
-                    self.helper.stopWatcher()
+    /// One worker owns all writes. The main queue independently enforces a
+    /// deadline, including time spent waiting for an interrupted speed to exit.
+    private final class AutomaticReset {
+        let deadline: DispatchTime
+        let finished = DispatchGroup()
+        // Read only after joining finished, never while the worker is running.
+        private(set) var succeeded = false
+        private(set) var error = ""
+
+        init(queue: DispatchQueue, helper: FanHelperClient, timeout: TimeInterval) {
+            deadline = .now() + timeout
+            queue.async(group: finished) {
+                self.succeeded = FanRecovery.retry(until: self.deadline) {
+                    let result = helper.run(["auto"])
+                    self.error = result.error
+                    return result.status == 0
                 }
             }
         }
     }
 
-    /// Complete the reset before returning from a sleep or exit notification.
-    /// DispatchQueue.sync can run inline, where waiting for the helper would
-    /// re-enter the main run loop. Only the worker should wait on the process.
-    ///
-    /// A speed command can spend several seconds retrying, so stop it first. The reset
-    /// runs after it on the same serial queue, so that command has ended by then and
-    /// can't take the fans back. If the reset itself hangs, stop waiting but keep the
-    /// watcher, which resets the fans once Vitals has quit.
-    private func restoreImmediately() {
+    /// Sleep and quit join an existing hand-back instead of racing it. A retry
+    /// after a timeout still serializes behind the old worker. Late results
+    /// cannot clear the warning or cancel a newer watcher's protection.
+    @discardableResult
+    private func handBack() -> AutomaticReset {
+        if let activeReset { return activeReset }
+        if let timedOutReset {
+            // At most one deferred retry. Its timeout starts when the previous
+            // operation has actually returned, even if the user retries often.
+            retryRequested = true
+            errorMessage = "Automatic control unconfirmed. Waiting for the previous command to finish."
+            return timedOutReset
+        }
         cancelPendingSpeeds()
         interruptions += 1
         helper.interruptSpeedCommands()
-        restoreID = nil
-        targets = [:]
-        curveTemperature = nil
-        var succeeded = false
-        // The controller may briefly refuse a reset right after a speed command was stopped.
-        let lastRetry = DispatchTime.now() + resetTimeout / 2
-        let reset = DispatchWorkItem { [helper] in
-            succeeded = helper.run(["auto"]).status == 0
-            while !succeeded, DispatchTime.now() < lastRetry {
-                usleep(100_000)
-                succeeded = helper.run(["auto"]).status == 0
-            }
+        let reset = AutomaticReset(queue: queue, helper: helper, timeout: resetTimeout)
+        activeReset = reset
+        reset.finished.notify(queue: .main) { [weak self, weak reset] in
+            if let reset { self?.finish(reset) }
         }
-        queue.async(execute: reset)
-        // Read the result only once the reset has finished writing it.
-        restoreFailed = reset.wait(timeout: .now() + resetTimeout) == .timedOut || !succeeded
-        if !restoreFailed { helper.stopWatcher() }
+        DispatchQueue.main.asyncAfter(deadline: reset.deadline) { [weak self, weak reset] in
+            if let reset { self?.finish(reset) }
+        }
+        return reset
+    }
+
+    private func finish(_ reset: AutomaticReset) {
+        let completed = reset.finished.wait(timeout: .now()) == .success
+        if timedOutReset === reset, completed {
+            timedOutReset = nil
+            if retryRequested {
+                retryRequested = false
+                errorMessage = nil
+                handBack()
+            }
+            return
+        }
+        guard activeReset === reset else { return }
+        if !completed { timedOutReset = reset }
+        restoreFailed = !completed || !reset.succeeded
+        if restoreFailed {
+            mode = .automatic
+            curveTemperature = nil
+            defaults.set(Mode.automatic.rawValue, forKey: SettingsKey.fanMode)
+            errorMessage = completed && !reset.error.isEmpty
+                ? reset.error : "Couldn’t confirm automatic fan control. Retry Automatic."
+        } else {
+            helper.stopWatcher()
+            defaults.removeObject(forKey: Self.pendingRecoveryKey)
+            targets = [:]
+        }
+        activeReset = nil
+    }
+
+    private func restoreImmediately() {
+        curveTemperature = nil
+        let reset = handBack()
+        _ = reset.finished.wait(timeout: reset.deadline)
+        finish(reset)
     }
 
     func restoreAutomaticBeforeExit() {

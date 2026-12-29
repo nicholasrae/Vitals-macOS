@@ -59,9 +59,10 @@ final class BluetoothReader {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let report = (root["SPBluetoothDataType"] as? [[String: Any]])?.first else { return nil }
 
-        var sample = BluetoothSample()
-        let controller = report["controller_properties"] as? [String: Any]
-        sample.isOn = controller?["controller_state"] as? String == "attrib_on"
+        guard let controller = report["controller_properties"] as? [String: Any],
+              let state = controller["controller_state"] as? String,
+              state == "attrib_on" || state == "attrib_off" else { return nil }
+        var sample = BluetoothSample(isOn: state == "attrib_on")
 
         for (name, info) in devices(report["device_connected"]) {
             var device = BluetoothDevice(id: info["device_address"] as? String ?? name,

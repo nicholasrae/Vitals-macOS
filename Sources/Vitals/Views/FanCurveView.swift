@@ -54,7 +54,7 @@ struct FanCurveSection: View {
     }
 
     private var liveTemperature: Double? {
-        guard !monitor.isStale, let sensors = monitor.sensors else { return nil }
+        guard !monitor.isStale(.sensors), let sensors = monitor.sensors else { return nil }
         return (FanController.CurveSource(rawValue: source) ?? .cpu).temperature(in: sensors)
     }
 }

@@ -56,6 +56,49 @@ final class FanHelperParentTests: XCTestCase {
         }
     }
 
+    func testWatcherRetriesEveryFanAfterPartialRefusal() {
+        let departed = FanHelperParent(pid: 42, currentPID: { 1 })
+        var fans: [Int] = []
+        var unlocks = 0
+        var now = DispatchTime.now()
+        let released = FanRecovery.afterExit(of: departed, now: { now }, pause: { now = now + 0.1 }) {
+            FanRecovery.releaseAll(count: 2, release: { fan in
+                fans.append(fan)
+                return fans.count != 1
+            }, clearUnlock: {
+                unlocks += 1
+                return true
+            })
+        }
+        XCTAssertTrue(released)
+        XCTAssertEqual(fans, [0, 1, 0, 1])
+        XCTAssertEqual(unlocks, 2)
+    }
+
+    func testWatcherBoundsPersistentRefusalAndRequiresUnlockConfirmation() {
+        let departed = FanHelperParent(pid: 42, currentPID: { 1 })
+        var attempts = 0
+        let released = FanRecovery.afterExit(of: departed, pause: {}) {
+            attempts += 1
+            return FanRecovery.releaseAll(count: 2, release: { _ in true }, clearUnlock: { false })
+        }
+        XCTAssertFalse(released)
+        XCTAssertEqual(attempts, 3)
+        XCTAssertFalse(FanRecovery.releaseAll(count: 0, release: { _ in true }, clearUnlock: { true }))
+    }
+
+    func testWatcherEnforcesElapsedTimeEvenWhenAttemptsRemain() {
+        let departed = FanHelperParent(pid: 42, currentPID: { 1 })
+        var attempts = 0
+        var now = DispatchTime.now()
+        let released = FanRecovery.afterExit(of: departed, now: { now }, pause: { now = now + 2.1 }) {
+            attempts += 1
+            return false
+        }
+        XCTAssertFalse(released)
+        XCTAssertEqual(attempts, 1)
+    }
+
     func testLateWriteRequiresAnotherResetAndOrphanCannotRetry() {
         var parent: pid_t = 42
         let owner = FanHelperParent(pid: parent) { parent }

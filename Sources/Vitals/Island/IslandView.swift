@@ -102,7 +102,7 @@ struct IslandReading {
 
     init(_ module: Module, monitor: Monitor) {
         self.init(module, value: module.reading(monitor), temperature: monitor.sensors?.headlineTemperature,
-                  isStale: monitor.isStale)
+                  isStale: module.isStale(monitor))
     }
 
     init(_ module: Module, value: String, temperature: Double? = nil, isStale: Bool = false) {
@@ -150,7 +150,7 @@ private struct IslandOverview: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if monitor.isStale {
+        if FastSampling.modules.allSatisfy({ monitor.isStale($0) }) {
             Label("Readings are out of date", systemImage: "clock.badge.exclamationmark")
                 .font(.callout)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -162,11 +162,11 @@ private struct IslandOverview: View {
     private var readings: some View {
         VStack(spacing: 10) {
             HStack(spacing: 0) {
-                gauge("CPU", .cpu, monitor.cpu.total)
+                gauge("CPU", .cpu, monitor.cpu.hasUsage ? monitor.cpu.total : 0)
                 if !monitor.gpu.gpus.isEmpty {
                     gauge("GPU", .gpu, monitor.gpu.utilization)
                 }
-                gauge("MEM", .memory, monitor.memory.usedFraction)
+                gauge("MEM", .memory, monitor.memory.hasUsage ? monitor.memory.usedFraction : 0)
                 if !monitor.volumesAreStale, let disk = monitor.disk.root {
                     gauge("DISK", .disk, disk.usedFraction)
                 }
@@ -178,13 +178,18 @@ private struct IslandOverview: View {
                 }
             }
             HStack(spacing: 14) {
-                Label(Format.rate(monitor.network.downRate), systemImage: "arrow.down")
-                    .foregroundStyle(ModuleTint.network)
-                    .accessibilityLabel("Download \(Format.rate(monitor.network.downRate))")
-                Label(Format.rate(monitor.network.upRate), systemImage: "arrow.up")
-                    .foregroundStyle(ModuleTint.upload)
-                    .accessibilityLabel("Upload \(Format.rate(monitor.network.upRate))")
-                if let fan = monitor.sensors?.fans.map(\.rpm).max() {
+                if monitor.network.hasRates && !monitor.isStale(.network) {
+                    Label(Format.rate(monitor.network.downRate), systemImage: "arrow.down")
+                        .foregroundStyle(ModuleTint.network)
+                        .accessibilityLabel("Download \(Format.rate(monitor.network.downRate))")
+                    Label(Format.rate(monitor.network.upRate), systemImage: "arrow.up")
+                        .foregroundStyle(ModuleTint.upload)
+                        .accessibilityLabel("Upload \(Format.rate(monitor.network.upRate))")
+                } else {
+                    Label(monitor.isStale(.network) ? "Network out of date" : "Network —", systemImage: "network")
+                        .foregroundStyle(.secondary)
+                }
+                if !monitor.isStale(.sensors), let fan = monitor.sensors?.fans.map(\.rpm).max() {
                     Label(fan < 1 ? "Fans off" : String(Int(fan.rounded())) + " rpm", systemImage: "fan")
                         .foregroundStyle(.cyan)
                         .accessibilityLabel(fan < 1 ? "Fans off" : "Fastest fan, \(Int(fan.rounded())) rpm")
@@ -200,6 +205,7 @@ private struct IslandOverview: View {
 
     private func gauge(_ title: String, _ module: Module, _ fraction: Double) -> some View {
         let reading = IslandReading(module, monitor: monitor)
+        let fraction = module.isStale(monitor) ? 0 : fraction
         return VStack(spacing: 5) {
             ZStack {
                 Circle().stroke(.white.opacity(0.12), lineWidth: 3.5)

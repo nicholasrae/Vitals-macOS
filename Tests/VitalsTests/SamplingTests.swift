@@ -46,7 +46,8 @@ final class SamplingTests: XCTestCase {
         XCTAssertFalse(Module.bluetooth.isStale(monitor))
         let diskOnly = Monitor(volumes: stalled)
         XCTAssertEqual(diskOnly.labels[.disk]?.spoken, "Disk, out of date")
-        XCTAssertNotNil(diskOnly.labels[.network]?.stacked)
+        XCTAssertFalse(Module.network.isStale(diskOnly))
+        XCTAssertNil(diskOnly.labels[.network]?.stacked, "No traffic baseline yet")
     }
 
     func testLateCompletionBeforeNextTickIsRejected() {

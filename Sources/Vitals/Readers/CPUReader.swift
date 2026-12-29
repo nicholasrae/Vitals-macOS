@@ -5,9 +5,14 @@ struct CPUSample {
     var user: Double = 0      // 0...1
     var system: Double = 0    // 0...1
     var perCore: [Double] = []
-    var loadAverage: [Double] = [0, 0, 0]
+    var loadAverage: [Double] = []
     var uptime: TimeInterval = 0
     var hasUsage = false
+
+    var loadAverageText: String {
+        guard loadAverage.count == 3, loadAverage.allSatisfy({ $0.isFinite && $0 >= 0 }) else { return "Unavailable" }
+        return loadAverage.map { String(format: "%.2f", $0) }.joined(separator: "  ")
+    }
 
     var total: Double { min(1, user + system) }
     var idle: Double { max(0, 1 - total) }
@@ -20,6 +25,8 @@ final class CPUReader {
     }
 
     private var previous: [Ticks] = []
+
+    func resetBaseline() { previous.removeAll() }
 
     func read() -> CPUSample {
         var sample = CPUSample()
@@ -34,14 +41,14 @@ final class CPUReader {
         var info: processor_info_array_t?
         var infoCount: mach_msg_type_number_t = 0
         guard host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &cpuCount, &info, &infoCount) == KERN_SUCCESS,
-              let info else { return sample }
+              let info else { resetBaseline(); return sample }
         defer {
             vm_deallocate(mach_task_self_,
                           vm_address_t(bitPattern: info),
                           vm_size_t(Int(infoCount) * MemoryLayout<integer_t>.stride))
         }
 
-        guard Int(infoCount) >= Int(cpuCount) * Int(CPU_STATE_MAX) else { return sample }
+        guard Int(infoCount) >= Int(cpuCount) * Int(CPU_STATE_MAX) else { resetBaseline(); return sample }
         var current: [Ticks] = []
         current.reserveCapacity(Int(cpuCount))
         for core in 0..<Int(cpuCount) {

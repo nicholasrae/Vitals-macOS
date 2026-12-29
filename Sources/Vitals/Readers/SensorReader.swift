@@ -7,6 +7,9 @@ struct SensorReading: Identifiable {
     var value: Double
     /// Hottest single sensor in the group, for temperature groups with several sensors.
     var peak: Double?
+    /// The exact group contributors, so trend comparisons survive only
+    /// consecutive measurements made with the same temperature keys.
+    var sourceKeys: [String] = []
 }
 
 struct FanReading: Identifiable {
@@ -41,7 +44,10 @@ struct SensorSample {
     var cpuTemperature: Double? { temperatures.first { $0.name == "CPU" }?.value }
     var gpuTemperature: Double? { temperatures.first { $0.name == "GPU" }?.value }
     /// The value shown in the menu bar: CPU if known, otherwise the warmest group.
-    var headlineTemperature: Double? { cpuTemperature ?? temperatures.map(\.value).max() }
+    var headlineReading: SensorReading? {
+        temperatures.first { $0.name == "CPU" } ?? temperatures.max { $0.value < $1.value }
+    }
+    var headlineTemperature: Double? { headlineReading?.value }
     var isEmpty: Bool { temperatures.isEmpty && voltages.isEmpty && power.isEmpty && fans.isEmpty }
 }
 
@@ -137,12 +143,17 @@ final class SensorReader {
         var sample = SensorSample()
 
         for group in temperatureGroups {
-            let values = group.keys.compactMap { smc.read($0) }.filter { $0 > 1 && $0 < 125 }
+            var sources: [String] = []
+            let values = group.keys.compactMap { key -> Double? in
+                guard let degrees = smc.read(key), degrees > 1, degrees < 125 else { return nil }
+                sources.append(key.name)
+                return degrees
+            }
             guard let peak = values.max() else { continue }
             sample.temperatures.append(SensorReading(
                 name: group.name,
                 value: values.reduce(0, +) / Double(values.count),
-                peak: values.count > 1 ? peak : nil))
+                peak: values.count > 1 ? peak : nil, sourceKeys: sources))
         }
 
         for (name, key) in powerKeys {

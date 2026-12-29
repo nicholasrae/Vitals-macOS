@@ -37,7 +37,8 @@ enum Module: String, CaseIterable, Identifiable {
 
     /// The icon in the menu bar, which for the battery follows the charge.
     func liveSymbol(_ monitor: Monitor) -> String {
-        self == .battery && !monitor.isStale ? batterySymbol(monitor.battery ?? BatterySample()) : symbol
+        guard self == .battery, !monitor.isStale(.battery), let battery = monitor.battery else { return symbol }
+        return batterySymbol(battery)
     }
 
     /// The disk label is capacity, sampled independently from disk throughput.
@@ -45,7 +46,7 @@ enum Module: String, CaseIterable, Identifiable {
         switch self {
         case .disk: monitor.volumesAreStale
         case .bluetooth: monitor.bluetoothIsStale
-        default: monitor.isStale
+        default: monitor.isStale(self)
         }
     }
 
@@ -62,6 +63,7 @@ enum Module: String, CaseIterable, Identifiable {
         case .disk:
             return monitor.disk.root.map { Format.percent($0.usedFraction) } ?? "—"
         case .network:
+            guard monitor.network.hasRates else { return "—" }
             return "↓\(Format.compactRate(monitor.network.downRate)) ↑\(Format.compactRate(monitor.network.upRate))"
         case .battery:
             return monitor.battery.map { Format.percent($0.level) } ?? "—"
@@ -79,26 +81,35 @@ enum Module: String, CaseIterable, Identifiable {
     /// The reading as VoiceOver should speak it.
     func spokenReading(_ monitor: Monitor) -> String {
         guard !isStale(monitor) else { return "\(title), out of date" }
-        return switch self {
+        switch self {
         case .network:
-            "\(title), download \(Format.rate(monitor.network.downRate)), upload \(Format.rate(monitor.network.upRate))"
+            guard monitor.network.hasRates else {
+                guard monitor.network.hasReport else { return "Network, unavailable" }
+                return monitor.network.hasInterfaces ? "Network, awaiting rates" : "Network, no active interfaces"
+            }
+            return "\(title), download \(Format.rate(monitor.network.downRate)), upload \(Format.rate(monitor.network.upRate))"
+        case .memory:
+            let memory = monitor.memory
+            let usage = memory.hasUsage ? "\(memory.reading) used" : "usage unavailable"
+            return "Memory, \(usage), pressure \(memory.pressure?.rawValue ?? "unavailable")"
         case .sensors:
-            "\(title), \(monitor.sensors?.headlineTemperature.map(Format.temperatureWithUnit) ?? "no reading")"
+            return "\(title), \(monitor.sensors?.headlineTemperature.map(Format.temperatureWithUnit) ?? "no reading")"
         default:
-            "\(title), \(reading(monitor))"
+            let value = reading(monitor)
+            return "\(title), \(value == "—" ? "no reading" : value)"
         }
     }
 
     /// Recent values for a small chart, with a fixed top for percentages.
     func history(_ monitor: Monitor) -> (values: [Double], ceiling: Double?)? {
-        guard !monitor.isStale else { return nil }
+        guard !monitor.isStale(self) else { return nil }
         return switch self {
-        case .cpu: (monitor.cpuHistory, 1)
-        case .gpu: (monitor.gpuHistory, 1)
-        case .memory: (monitor.memoryHistory, 1)
-        case .network: (monitor.downHistory, nil)
-        case .disk: (zip(monitor.readHistory, monitor.writeHistory).map(+), nil)
-        case .sensors: (monitor.temperatureHistory, 110)
+        case .cpu: monitor.cpu.hasUsage ? (monitor.cpuHistory, 1) : nil
+        case .gpu: monitor.gpu.gpus.isEmpty ? nil : (monitor.gpuHistory, 1)
+        case .memory: monitor.memory.hasUsage ? (monitor.memoryHistory, 1) : nil
+        case .network: monitor.network.hasRates ? (monitor.downHistory, nil) : nil
+        case .disk: monitor.disk.hasRates ? (zip(monitor.readHistory, monitor.writeHistory).map(+), nil) : nil
+        case .sensors: monitor.sensors?.headlineTemperature == nil ? nil : (monitor.temperatureHistory, 110)
         case .battery, .bluetooth: nil
         }
     }

@@ -52,7 +52,7 @@ cp "$BIN_DIR/Vitals" "$macos/$executable"
 if [[ $executable == VitalsMonitor ]]; then
     # Fail closed if a build flag or cached binary reintroduces helper access.
     strings -a "$macos/$executable" > "$staging/strings"
-    if grep -Eq 'VitalsFanHelper|FanHelperClient|FanController|app\.vitals\.fanhelper|PrivilegedHelperTools|osascript|administrator privileges|writeBytes|Ftst|__vitals_hash|FanHelperParent' "$staging/strings"; then
+    if grep -Eq 'VitalsFanHelper|FanHelperClient|FanController|app\.vitals\.fanhelper|PrivilegedHelperTools|osascript|administrator privileges|writeBytes|Ftst|__vitals_hash|FanHelperParent|FanRecovery' "$staging/strings"; then
         echo "Unexpected fan control code in the monitoring build." >&2
         exit 1
     fi

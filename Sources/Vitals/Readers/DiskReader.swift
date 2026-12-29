@@ -16,6 +16,8 @@ struct DiskSample {
     var volumes: [VolumeInfo] = []
     var readRate: Double = 0   // bytes per second
     var writeRate: Double = 0
+    var hasReport = false
+    var hasRates = false
 
     var root: VolumeInfo? { volumes.first { $0.path == "/" } }
 }
@@ -23,10 +25,20 @@ struct DiskSample {
 final class DiskReader {
     private var rates = TransferRates<UInt64>()
 
+    func resetBaseline() { rates.resetBaseline() }
+
     func read() -> DiskSample {
-        guard let counters = ioBytes() else { return DiskSample() }
-        let rate = rates.update(counters, at: ProcessInfo.processInfo.systemUptime)
-        return DiskSample(readRate: rate.input, writeRate: rate.output)
+        sample(counters: ioBytes(), at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    func sample(counters: [UInt64: ByteCounters]?, at uptime: TimeInterval) -> DiskSample {
+        guard let counters, !counters.isEmpty else {
+            resetBaseline()
+            return DiskSample()
+        }
+        let rate = rates.update(counters, at: uptime)
+        return DiskSample(readRate: rate.input, writeRate: rate.output,
+                          hasReport: true, hasRates: rates.hasRates)
     }
 
     /// Querying a mounted volume may block, so it runs separately from sampling.
@@ -41,7 +53,7 @@ final class DiskReader {
             guard let values = try? url.resourceValues(forKeys: Set(keys)),
                   let total = values.volumeTotalCapacity, total > 0 else { return nil }
             let important = Int(values.volumeAvailableCapacityForImportantUsage ?? -1)
-            let available = important > 0 ? important : values.volumeAvailableCapacity ?? important
+            let available = important >= 0 ? important : values.volumeAvailableCapacity ?? important
             guard available >= 0 else { return nil }
             return VolumeInfo(path: url.path,
                               name: values.volumeName ?? url.lastPathComponent,
@@ -57,11 +69,11 @@ final class DiskReader {
         deviceClass.contains("DiskImage") || deviceClass.hasPrefix("IOHDIX")
     }
 
-    private static func parentClass(of service: io_registry_entry_t) -> String {
+    private static func parentClass(of service: io_registry_entry_t) -> String? {
         var parent: io_registry_entry_t = 0
-        guard IORegistryEntryGetParentEntry(service, kIOServicePlane, &parent) == KERN_SUCCESS else { return "" }
+        guard IORegistryEntryGetParentEntry(service, kIOServicePlane, &parent) == KERN_SUCCESS else { return nil }
         defer { IOObjectRelease(parent) }
-        return IOObjectCopyClass(parent)?.takeRetainedValue() as String? ?? ""
+        return IOObjectCopyClass(parent)?.takeRetainedValue() as String?
     }
 
     /// The registry ID stays with a block storage driver until it detaches.
@@ -77,16 +89,18 @@ final class DiskReader {
             let service = IOIteratorNext(iterator)
             if service == 0 { break }
             defer { IOObjectRelease(service) }
-            guard !Self.isDiskImage(deviceClass: Self.parentClass(of: service)) else { continue }
+            // A partial scan cannot establish a total rate for all local drives.
+            guard let deviceClass = Self.parentClass(of: service) else { return nil }
+            guard !Self.isDiskImage(deviceClass: deviceClass) else { continue }
             var id: UInt64 = 0
-            guard IORegistryEntryGetRegistryEntryID(service, &id) == KERN_SUCCESS else { continue }
+            guard IORegistryEntryGetRegistryEntryID(service, &id) == KERN_SUCCESS else { return nil }
             guard let stats = IORegistryEntryCreateCFProperty(
                 service, "Statistics" as CFString, kCFAllocatorDefault, 0)?
                 .takeRetainedValue() as? [String: Any],
                   let read = stats["Bytes (Read)"] as? UInt64,
-                  let written = stats["Bytes (Write)"] as? UInt64 else { continue }
+                  let written = stats["Bytes (Write)"] as? UInt64 else { return nil }
             counters[id] = (read, written)
         }
-        return counters
+        return IOIteratorIsValid(iterator) != 0 ? counters : nil
     }
 }

@@ -29,9 +29,9 @@ struct CPUPopover: View {
     @EnvironmentObject private var monitor: Monitor
 
     var body: some View {
-        let cpu = monitor.cpu
+        let cpu = monitor.isStale(.cpu) ? CPUSample() : monitor.cpu
         PopoverScaffold(title: "CPU", symbol: "cpu", headline: Module.cpu.reading(monitor),
-                        tint: ModuleTint.cpu, stale: monitor.isStale) {
+                        tint: ModuleTint.cpu, stale: monitor.isStale(.cpu)) {
             Card(title: "Usage", detail: historySummary(monitor.cpuHistory)) {
                 Sparkline(values: monitor.cpuHistory, color: ModuleTint.cpu, ceiling: 1)
                     .frame(height: 56)
@@ -53,11 +53,10 @@ struct CPUPopover: View {
                     StatRow(label: "Idle", value: Format.percent(cpu.idle), color: .gray)
                     Divider()
                 }
-                StatRow(label: "Load average",
-                        value: cpu.loadAverage.map { String(format: "%.2f", $0) }.joined(separator: "  "))
-                StatRow(label: "Uptime", value: Format.uptime(cpu.uptime))
+                StatRow(label: "Load average", value: cpu.loadAverageText)
+                StatRow(label: "Uptime", value: cpu.uptime > 0 ? Format.uptime(cpu.uptime) : "—")
             }
-            Card(title: "Top Processes", detail: "100% = one core") {
+            Card(title: "Recent CPU leaders", detail: "100% = one core") {
                 ProcessList(entries: monitor.processes?.topCPU) { String(format: "%.1f%%", $0.cpu) }
             }
         }
@@ -70,9 +69,9 @@ struct GPUPopover: View {
     @EnvironmentObject private var monitor: Monitor
 
     var body: some View {
-        let gpu = monitor.gpu
+        let gpu = monitor.isStale(.gpu) ? GPUSample() : monitor.gpu
         PopoverScaffold(title: "GPU", symbol: "square.stack.3d.up",
-                        headline: Format.percent(gpu.utilization), tint: ModuleTint.gpu, stale: monitor.isStale) {
+                        headline: Module.gpu.reading(monitor), tint: ModuleTint.gpu, stale: monitor.isStale(.gpu)) {
             Card(title: "Utilization", detail: historySummary(monitor.gpuHistory)) {
                 Sparkline(values: monitor.gpuHistory, color: ModuleTint.gpu, ceiling: 1)
                     .frame(height: 56)
@@ -97,7 +96,7 @@ struct GPUPopover: View {
                     }
                 }
             }
-            if let temperature = monitor.sensors?.gpuTemperature {
+            if !monitor.isStale(.sensors), let temperature = monitor.sensors?.gpuTemperature {
                 Card {
                     StatRow(label: "Temperature", value: Format.temperatureWithUnit(temperature))
                 }
@@ -112,22 +111,19 @@ struct SensorsPopover: View {
     @EnvironmentObject private var monitor: Monitor
 
     var body: some View {
-        let sensors = monitor.sensors ?? SensorSample()
+        let sensors = monitor.isStale(.sensors) ? SensorSample() : monitor.sensors ?? SensorSample()
         PopoverScaffold(title: "Sensors", symbol: "thermometer.medium",
                         headline: sensors.headlineTemperature.map(Format.temperatureWithUnit) ?? "—",
-                        tint: ModuleTint.sensors, stale: monitor.isStale) {
+                        tint: ModuleTint.sensors, stale: monitor.isStale(.sensors)) {
             if !sensors.temperatures.isEmpty {
                 Card(title: "Temperature") {
-                    // Coloured by how hot it is now, so a cool Mac doesn't look alarming.
-                    Sparkline(values: monitor.temperatureHistory,
-                              color: temperatureColor(sensors.headlineTemperature ?? 0), ceiling: 110)
+                    Sparkline(values: monitor.temperatureHistory, color: ModuleTint.sensors, ceiling: 110)
                         .frame(height: 44)
                     ForEach(sensors.temperatures) { reading in
                         StatRow(label: reading.name,
                                 value: Format.temperatureWithUnit(reading.value),
-                                color: temperatureColor(reading.peak ?? reading.value),
-                                // Only worth showing when one sensor runs noticeably hotter.
-                                detail: reading.peak.flatMap { $0 - reading.value >= 2 ? "peak \(Format.temperature($0))" : nil })
+                                // A simultaneous measurement across the group, not a historical peak.
+                                detail: reading.peak.flatMap { $0 - reading.value >= 2 ? "hottest \(Format.temperature($0))" : nil })
                     }
                 }
             }
@@ -137,10 +133,15 @@ struct SensorsPopover: View {
                         FanRow(fan: fan, label: sensors.fans.count == 1 ? "Fan" : "Fan \(fan.id + 1)")
                     }
                     #if !MONITORING_ONLY
-                    FanControls(fans: monitor.isStale ? [] : sensors.fans)
+                    FanControls(fans: sensors.fans)
                     #endif
                 }
             }
+            #if !MONITORING_ONLY
+            if sensors.fans.isEmpty {
+                RecoveryControls()
+            }
+            #endif
             if !sensors.power.isEmpty {
                 Card(title: "Power") {
                     ForEach(sensors.power) { reading in
@@ -155,14 +156,6 @@ struct SensorsPopover: View {
                     }
                 }
             }
-        }
-    }
-
-    private func temperatureColor(_ celsius: Double) -> Color {
-        switch celsius {
-        case ..<60: .green
-        case ..<85: .yellow
-        default: .red
         }
     }
 }
@@ -186,7 +179,7 @@ struct FanRow: View {
             #if MONITORING_ONLY
             speedBar
             #else
-            if controller.mode == .manual, fan.canControl, !monitor.isStale {
+            if controller.mode == .manual, fan.canControl, !monitor.isStale(.sensors) {
                 let value = sliderValue ?? controller.targets[fan.id] ?? fan.rpm
                 Slider(value: Binding(get: { min(fan.maximum, max(fan.minimum, value)) },
                                       set: { sliderValue = $0; applyLater($0) }),
@@ -266,6 +259,16 @@ struct InstallFanHelperButton: View {
     }
 }
 
+private struct RecoveryControls: View {
+    @ObservedObject private var controller = FanController.shared
+
+    var body: some View {
+        if controller.restoreFailed || controller.restoring || controller.mode != .automatic {
+            Card(title: "Fan recovery") { FanControls(fans: []) }
+        }
+    }
+}
+
 struct FanControls: View {
     var fans: [FanReading]
 
@@ -282,6 +285,19 @@ struct FanControls: View {
                     .disabled(controller.restoring)
             } else if controller.restoring {
                 Text("Returning fans to macOS…").font(.caption)
+            } else if controller.updateAvailable {
+                Text("Update the helper in Settings → Sensors to enable manual control and curves.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Return to Automatic") { controller.setMode(.automatic) }
+                    Button("Sensor Settings…") {
+                        SettingsNavigation.shared.tab = .sensors
+                        NSApp.activate()
+                        openSettings()
+                    }
+                }
+                .controlSize(.small)
             } else if !fans.contains(where: \.canControl) {
                 Text("Fan limits unavailable. Speed control is disabled.").font(.caption)
                 if controller.mode != .automatic {
@@ -343,18 +359,25 @@ struct MemoryPopover: View {
     @EnvironmentObject private var monitor: Monitor
 
     var body: some View {
-        let memory = monitor.memory
+        let memory = monitor.isStale(.memory) ? MemorySample() : monitor.memory
         PopoverScaffold(title: "Memory", symbol: "memorychip",
-                        headline: memory.reading, tint: ModuleTint.memory, stale: monitor.isStale) {
-            Card(title: "Used", detail: historySummary(monitor.memoryHistory)) {
-                Sparkline(values: monitor.memoryHistory, color: ModuleTint.memory, ceiling: 1)
-                    .frame(height: 56)
-                Text(memory.hasUsage ? "\(Format.memory(memory.used)) of \(Format.memory(memory.total))"
-                                     : "Waiting for memory readings…")
-                    .font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                        headline: memory.reading, tint: ModuleTint.memory, stale: monitor.isStale(.memory)) {
+            Card(title: "Used", detail: memory.hasUsage ? historySummary(monitor.memoryHistory) : nil) {
+                if memory.hasUsage {
+                    Sparkline(values: monitor.memoryHistory, color: ModuleTint.memory, ceiling: 1)
+                        .frame(height: 56)
+                    Text("\(Format.memory(memory.used)) of \(Format.memory(memory.total))")
+                        .font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                } else {
+                    Text("Memory usage unavailable").font(.callout).foregroundStyle(.secondary)
+                }
             }
-            if memory.hasUsage {
-                Card {
+            Card {
+                StatRow(label: "Pressure", value: memory.pressure?.rawValue ?? "Unavailable",
+                        color: memory.pressure.map(pressureColor))
+                StatRow(label: "Swap used", value: memory.swapUsed.map(Format.memory) ?? "Unavailable")
+                if memory.hasUsage {
+                    Divider()
                     StackedBar(segments: [
                         (Double(memory.app), ModuleTint.memory),
                         (Double(memory.wired), .orange),
@@ -370,9 +393,6 @@ struct MemoryPopover: View {
                     StatRow(label: "Compressed", value: Format.memory(memory.compressed), color: .yellow)
                     StatRow(label: "Cached files", value: Format.memory(memory.cached), color: .gray)
                     StatRow(label: "Free", value: Format.memory(memory.free), color: .green)
-                    Divider()
-                    StatRow(label: "Swap used", value: Format.memory(memory.swapUsed))
-                    StatRow(label: "Pressure", value: memory.pressure.rawValue, color: pressureColor(memory.pressure))
                 }
             }
             Card(title: "Top Processes", detail: "Resident memory") {
@@ -398,7 +418,7 @@ struct DiskPopover: View {
     var body: some View {
         let disk = monitor.disk
         PopoverScaffold(title: "Disk", symbol: "internaldrive",
-                        headline: Module.disk.reading(monitor), tint: ModuleTint.disk, stale: monitor.isStale) {
+                        headline: Module.disk.reading(monitor), tint: ModuleTint.disk) {
             Card(title: "Volumes") {
                 if monitor.volumesAreStale {
                     Label("Volume sizes are out of date", systemImage: "clock.badge.exclamationmark")
@@ -412,7 +432,7 @@ struct DiskPopover: View {
                         HStack {
                             Text(volume.name).lineLimit(1)
                             Spacer()
-                            Text("\(Format.storage(volume.available)) free")
+                            Text("\(Format.storage(volume.available)) available")
                                 .monospacedDigit().foregroundStyle(.secondary)
                         }
                         .font(.callout)
@@ -423,12 +443,20 @@ struct DiskPopover: View {
                     }
                 }
             }
-            Card(title: "Activity") {
-                RateChart(first: monitor.readHistory, firstColor: ModuleTint.disk,
-                          second: monitor.writeHistory, secondColor: ModuleTint.upload)
-                    .frame(height: 44)
-                StatRow(label: "Read", value: Format.rate(disk.readRate), color: ModuleTint.disk)
-                StatRow(label: "Write", value: Format.rate(disk.writeRate), color: ModuleTint.upload)
+            Card(title: "Activity", detail: "All local drives") {
+                if monitor.isStale(.disk) {
+                    Label("Activity is out of date", systemImage: "clock.badge.exclamationmark")
+                        .font(.callout).foregroundStyle(.orange)
+                } else if disk.hasRates {
+                    RateChart(first: monitor.readHistory, firstColor: ModuleTint.disk,
+                              second: monitor.writeHistory, secondColor: ModuleTint.upload)
+                        .frame(height: 44)
+                    StatRow(label: "Read", value: Format.rate(disk.readRate), color: ModuleTint.disk)
+                    StatRow(label: "Write", value: Format.rate(disk.writeRate), color: ModuleTint.upload)
+                } else {
+                    Text(disk.hasReport ? "Measuring disk activity…" : "Disk activity unavailable")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -440,23 +468,32 @@ struct NetworkPopover: View {
     @EnvironmentObject private var monitor: Monitor
 
     var body: some View {
-        let network = monitor.network
+        let network = monitor.isStale(.network) ? NetworkSample() : monitor.network
         PopoverScaffold(title: "Network", symbol: "network",
-                        headline: "↓ " + Format.rate(network.downRate), tint: ModuleTint.network, stale: monitor.isStale) {
-            Card(title: "Throughput") {
-                RateChart(first: monitor.downHistory, firstColor: ModuleTint.network,
-                          second: monitor.upHistory, secondColor: ModuleTint.upload)
-                    .frame(height: 56)
-                StatRow(label: "Download", value: Format.rate(network.downRate), color: ModuleTint.network)
-                StatRow(label: "Upload", value: Format.rate(network.upRate), color: ModuleTint.upload)
+                        headline: network.hasRates ? "↓ " + Format.rate(network.downRate) : "—",
+                        tint: ModuleTint.network, stale: monitor.isStale(.network)) {
+            Card(title: "Throughput", detail: "Physical interfaces") {
+                if network.hasRates {
+                    RateChart(first: monitor.downHistory, firstColor: ModuleTint.network,
+                              second: monitor.upHistory, secondColor: ModuleTint.upload)
+                        .frame(height: 56)
+                    StatRow(label: "Download", value: Format.rate(network.downRate), color: ModuleTint.network)
+                    StatRow(label: "Upload", value: Format.rate(network.upRate), color: ModuleTint.upload)
+                } else {
+                    Text(!network.hasReport ? "Network throughput unavailable" :
+                         network.hasInterfaces ? "Waiting for traffic readings…" : "No active physical interfaces")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
-            Card(title: "Since \(AppIdentity.name) opened") {
-                StatRow(label: "Downloaded", value: Format.storage(network.sessionDown))
-                StatRow(label: "Uploaded", value: Format.storage(network.sessionUp))
+            if network.hasRates {
+                Card(title: "Recorded since \(AppIdentity.name) opened") {
+                    StatRow(label: "Downloaded", value: Format.storage(network.sessionDown))
+                    StatRow(label: "Uploaded", value: Format.storage(network.sessionUp))
+                }
             }
             Card(title: "Connection") {
-                StatRow(label: "Interface", value: network.interface ?? "—")
-                StatRow(label: "Local IP", value: network.address ?? "Not connected")
+                StatRow(label: "Interface", value: network.interface ?? "Unavailable")
+                StatRow(label: "Local IP", value: network.address ?? "Unavailable")
             }
         }
     }
@@ -468,41 +505,49 @@ struct BluetoothPopover: View {
     @EnvironmentObject private var monitor: Monitor
 
     var body: some View {
-        let bluetooth = monitor.bluetooth ?? BluetoothSample()
-        PopoverScaffold(title: "Bluetooth", symbol: "dot.radiowaves.left.and.right",
-                        headline: bluetooth.isOn ? "\(bluetooth.connected.count) connected" : "Off",
+        let sample = monitor.bluetooth
+        PopoverScaffold(title: "Bluetooth", symbol: Module.bluetooth.symbol,
+                        headline: sample.map { $0.isOn ? "\($0.connected.count) connected" : "Off" } ?? "—",
                         tint: ModuleTint.bluetooth, stale: monitor.bluetoothIsStale) {
-            Card(title: "Connected") {
-                if bluetooth.connected.isEmpty {
-                    Text(bluetooth.isOn ? "No devices connected" : "Bluetooth is turned off")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                ForEach(bluetooth.connected) { device in
-                    VStack(alignment: .leading, spacing: 5) {
-                        Label(device.name, systemImage: device.symbol)
-                            .font(.callout).lineLimit(1)
-                        ForEach(device.batteries) { battery in
-                            HStack(spacing: 8) {
-                                Text(battery.label)
-                                    .font(.caption).foregroundStyle(.secondary)
-                                    .frame(width: 44, alignment: .leading)
-                                    .accessibilityHidden(true)
-                                UsageBar(label: "\(device.name) \(battery.label) charge", fraction: battery.level,
-                                         color: battery.level < 0.2 ? .red : ModuleTint.battery)
-                                Text(Format.percent(battery.level))
-                                    .font(.caption).monospacedDigit()
-                                    .frame(width: 36, alignment: .trailing)
-                                    .accessibilityHidden(true)
-                            }
+            if let sample, !monitor.bluetoothIsStale {
+                details(sample)
+            } else if sample == nil {
+                Text("Bluetooth report unavailable").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private func details(_ bluetooth: BluetoothSample) -> some View {
+        Card(title: "Connected") {
+            if bluetooth.connected.isEmpty {
+                Text(bluetooth.isOn ? "No devices connected" : "Bluetooth is turned off")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            ForEach(bluetooth.connected) { device in
+                VStack(alignment: .leading, spacing: 5) {
+                    Label(device.name, systemImage: device.symbol)
+                        .font(.callout).lineLimit(1)
+                    ForEach(device.batteries) { battery in
+                        HStack(spacing: 8) {
+                            Text(battery.label)
+                                .font(.caption).foregroundStyle(.secondary)
+                                .frame(width: 44, alignment: .leading)
+                                .accessibilityHidden(true)
+                            UsageBar(label: "\(device.name) \(battery.label) charge", fraction: battery.level,
+                                     color: battery.level < 0.2 ? .red : ModuleTint.battery)
+                            Text(Format.percent(battery.level))
+                                .font(.caption).monospacedDigit()
+                                .frame(width: 36, alignment: .trailing)
+                                .accessibilityHidden(true)
                         }
                     }
                 }
             }
-            if !bluetooth.paired.isEmpty {
-                Card(title: "Not Connected") {
-                    ForEach(Array(bluetooth.paired.enumerated()), id: \.offset) { _, name in
-                        Text(name).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                    }
+        }
+        if !bluetooth.paired.isEmpty {
+            Card(title: "Not Connected") {
+                ForEach(Array(bluetooth.paired.enumerated()), id: \.offset) { _, name in
+                    Text(name).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
         }
@@ -515,34 +560,41 @@ struct BatteryPopover: View {
     @EnvironmentObject private var monitor: Monitor
 
     var body: some View {
-        let battery = monitor.battery ?? BatterySample()
-        PopoverScaffold(title: "Battery", symbol: batterySymbol(battery),
-                        headline: Format.percent(battery.level), tint: ModuleTint.battery, stale: monitor.isStale) {
-            Card(title: "Charge") {
-                UsageBar(label: "Battery charge", fraction: battery.level,
-                         color: battery.level < 0.2 ? .red : ModuleTint.battery)
-                StatRow(label: "Status", value: status(battery))
-                if let minutes = battery.minutesRemaining {
-                    StatRow(label: battery.isCharging ? "Time to full" : "Time remaining",
-                            value: Format.duration(minutes: minutes))
-                }
-                StatRow(label: "Power source", value: battery.onACPower ? "Power adapter" : "Battery")
+        PopoverScaffold(title: "Battery", symbol: Module.battery.liveSymbol(monitor),
+                        headline: Module.battery.reading(monitor), tint: ModuleTint.battery, stale: monitor.isStale(.battery)) {
+            if let battery = monitor.battery, !monitor.isStale(.battery) {
+                details(battery)
+            } else if monitor.battery == nil {
+                Text("Battery reading unavailable").font(.callout).foregroundStyle(.secondary)
             }
-            Card(title: "Health") {
-                if let health = battery.health {
-                    StatRow(label: "Maximum capacity", value: Format.percent(health))
-                }
-                if let cycles = battery.cycleCount {
-                    StatRow(label: "Cycle count", value: "\(cycles)")
-                }
-                // Newer Macs don't report it with the battery; the SMC's battery sensor does.
-                if let temperature = battery.temperature
-                    ?? monitor.sensors?.temperatures.first(where: { $0.name == "Battery" })?.value {
-                    StatRow(label: "Temperature", value: Format.temperatureWithUnit(temperature))
-                }
-                if let watts = battery.watts {
-                    StatRow(label: "Power", value: String(format: "%+.1f W", watts))
-                }
+        }
+    }
+
+    @ViewBuilder private func details(_ battery: BatterySample) -> some View {
+        Card(title: "Charge") {
+            UsageBar(label: "Battery charge", fraction: battery.level,
+                     color: battery.level < 0.2 ? .red : ModuleTint.battery)
+            StatRow(label: "Status", value: status(battery))
+            if let minutes = battery.minutesRemaining {
+                StatRow(label: battery.isCharging ? "Time to full" : "Time remaining",
+                        value: Format.duration(minutes: minutes))
+            }
+            StatRow(label: "Power source", value: battery.onACPower ? "Power adapter" : "Battery")
+        }
+        Card(title: "Health") {
+            if let health = battery.health {
+                StatRow(label: "Estimated capacity", value: Format.percent(health))
+            }
+            if let cycles = battery.cycleCount {
+                StatRow(label: "Cycle count", value: "\(cycles)")
+            }
+            // Newer Macs don't report it with the battery; the SMC's battery sensor does.
+            let sensor = monitor.isStale(.sensors) ? nil : monitor.sensors?.temperatures.first(where: { $0.name == "Battery" })
+            if let temperature = battery.temperature ?? sensor?.value {
+                StatRow(label: "Temperature", value: Format.temperatureWithUnit(temperature))
+            }
+            if let watts = battery.watts {
+                StatRow(label: "Battery flow", value: String(format: "%+.1f W", watts))
             }
         }
     }

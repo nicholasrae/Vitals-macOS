@@ -94,6 +94,15 @@ final class FanHelperTests: XCTestCase {
         XCTAssertEqual(FanHelperInstaller.script(source: "source", destination: "dest", hash: "invalid"), "exit 3")
     }
 
+    func testHungAutomaticChildIsStoppedAndWaitedFor() throws {
+        let script = try write("#!/bin/sh\nexec /bin/sleep 30\n", to: "delayed-auto")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let helper = InstalledFanHelper(path: script.path, commandTimeout: 0.2)
+        let start = DispatchTime.now()
+        XCTAssertNotEqual(helper.run(["auto"]).status, 0)
+        XCTAssertLessThan(DispatchTime.now(), start + 5)
+    }
+
     func testInterruptingStopsASpeedCommandAndRefusesMoreUntilReset() throws {
         // "slow" stands for a helper that keeps retrying. `exec` leaves one process to stop.
         let script = try write("#!/bin/sh\necho started > \"$0.$2\"\n[ \"$2\" = slow ] && exec sleep 30\nexit 0\n", to: "helper")

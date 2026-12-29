@@ -32,12 +32,10 @@ struct Fans {
     let count: Int
     private let parent = FanHelperParent()
 
-    init() {
-        guard let smc = SMC() else { fail("Can't reach the sensor controller.") }
+    init?() {
+        guard let smc = SMC(),
+              let count = SMC.fanCount(smc.key(named: "FNum").flatMap(smc.read)), count > 0 else { return nil }
         self.smc = smc
-        guard let count = SMC.fanCount(smc.key(named: "FNum").flatMap(smc.read)) else {
-            fail("Can't read the number of fans.")
-        }
         self.count = count
     }
 
@@ -53,8 +51,12 @@ struct Fans {
 
     private func setForced(_ fan: Int, _ forced: Bool) -> Bool {
         if let mode = modeKey(fan) {
-            if smc.write(mode, value: forced ? 1 : 0) { return true }
-            guard forced, parent.isAlive, let unlock = unlockKey, smc.write(unlock, value: 1) else { return false }
+            if !forced {
+                _ = smc.write(mode, value: 0)
+                return smc.read(mode) == 0
+            }
+            if smc.write(mode, value: 1) { return true }
+            guard parent.isAlive, let unlock = unlockKey, smc.write(unlock, value: 1) else { return false }
             // After unlocking, the controller can take a few seconds to accept manual mode.
             for _ in 0..<60 {
                 guard parent.isAlive else { return false }
@@ -66,7 +68,10 @@ struct Fans {
         if let mask = forceMask, let raw = smc.read(mask), let current = UInt16(exactly: raw) {
             let bit = UInt16(1) << UInt16(fan)
             let value = forced ? current | bit : current & ~bit
-            return smc.write(mask, value: Double(value))
+            let written = smc.write(mask, value: Double(value))
+            if forced { return written }
+            guard let rawMask = smc.read(mask), let readback = UInt16(exactly: rawMask) else { return false }
+            return readback & bit == 0
         }
         return false
     }
@@ -89,22 +94,30 @@ struct Fans {
         // A failed unlock or target write can leave a partial change behind.
         // Restore here even if the caller has already quit.
         guard parent.writeWhileAlive({ setForced(fan, true) }) else {
-            automatic()
+            recoverAutomatic()
             fail("This Mac refused manual fan mode.", code: 3)
         }
         guard parent.writeWhileAlive({ smc.write(target, bytes: bytes) }) else {
-            automatic()
+            recoverAutomatic()
             fail("This Mac refused the fan speed.", code: 3)
         }
         print(Int(clamped))
     }
 
-    func automatic() {
-        var ok = true
-        for fan in 0..<count where !setForced(fan, false) { ok = false }
-        if let unlock = unlockKey, !smc.write(unlock, value: 0), smc.read(unlock) != 0 { ok = false }
-        if !ok { fail("Couldn't return every fan to automatic.", code: 3) }
+    func automatic() -> Bool {
+        FanRecovery.releaseAll(count: count, release: { setForced($0, false) }) {
+            guard let unlock = unlockKey else { return true }
+            _ = smc.write(unlock, value: 0)
+            return smc.read(unlock) == 0
+        }
     }
+}
+
+/// When the app cannot retry for us, reopen the controller on every attempt.
+/// A late manual write interrupted by parent exit needs this same protection.
+func recoverAutomatic() {
+    let ok = FanRecovery.retry(until: .now() + 2) { Fans()?.automatic() == true }
+    if !ok { fail("Couldn't confirm automatic control of every fan.", code: 3) }
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -121,18 +134,20 @@ case "set":
     guard arguments.count == 3, let fan = Int(arguments[1]), let rpm = Double(arguments[2]), rpm.isFinite else {
         fail("usage: set <fan> <rpm>")
     }
-    Fans().set(fan: fan, rpm: rpm)
+    guard let fans = Fans() else { fail("Can't read fan information.", code: 3) }
+    fans.set(fan: fan, rpm: rpm)
 
 case "auto":
     guard arguments.count == 1 else { fail("usage: auto") }
-    Fans().automatic()
+    // The app owns retries for this command so it can bound the entire hand-back.
+    guard Fans()?.automatic() == true else { fail("Couldn't confirm automatic control of every fan.", code: 3) }
 
 case "watch":
     guard arguments.count == 2, let pid = pid_t(arguments[1]), pid > 1 else { fail("usage: watch <pid>") }
     // Safety net: if Vitals quits or crashes while a fan is held, give control back.
     signal(SIGHUP, SIG_IGN)
-    FanHelperParent(pid: pid).waitForExit()
-    Fans().automatic()
+    let released = FanRecovery.afterExit(of: FanHelperParent(pid: pid)) { Fans()?.automatic() == true }
+    if !released { fail("Couldn't confirm automatic control of every fan.", code: 3) }
 
 default:
     fail("usage: version | set <fan> <rpm> | auto | watch <pid>")

@@ -2,14 +2,14 @@
 
 **A macOS menu bar monitor that fits two live readings in one item.** Pin CPU and memory, watch network traffic, or keep an eye on temperature and battery. Click the readings to see all available modules, then select a row for details.
 
+**[Download Vitals Monitor for Mac · beta 3](https://github.com/nicholasrae/Vitals-macOS/releases/download/v1.0.0-beta.3/Vitals-1.0.0-beta.3-arm64.dmg)** · Apple silicon · macOS 14 or later · [Release notes and checksum](https://github.com/nicholasrae/Vitals-macOS/releases/tag/v1.0.0-beta.3)
+
 <p align="center">
   <img src="Docs/Images/overview.png" width="44%" align="top" alt="Vitals Overview with eight readings and recent trends">
   <img src="Docs/Images/cpu.png" width="44%" align="top" alt="CPU history, per-core activity and the five busiest processes">
 </p>
 
 *Overview and CPU detail with sample data. Controls use the fallback appearance in these previews.*
-
-**[Download for Mac](https://github.com/nicholasrae/Vitals-macOS/releases/download/v1.0.0-beta.3/Vitals-1.0.0-beta.3-arm64.dmg)** · Apple silicon · macOS 14 or later · [Release notes and checksum](https://github.com/nicholasrae/Vitals-macOS/releases/tag/v1.0.0-beta.3)
 
 Built with Swift and SwiftUI · [MIT license](LICENSE) · No external packages
 
@@ -42,9 +42,12 @@ Choose one local build. Both scripts use ad hoc signing for development.
 
 ### Changes in source since beta 3
 
+- Click the combined menu item to see a short observation above the familiar rows. Expand it to see the evidence and open the relevant reading. Memory pressure comes from macOS. High memory use alone does not trigger a pressure warning.
+- Overview compares up to five minutes of recent samples on this Mac. Missing readings, a change of sensor or device, and sleep break the affected comparison. A process list collected now cannot explain an earlier spike.
+- **Developer View** is off by default. In **Settings → Menu Bar**, choose **One combined item** and turn on **Show Developer View**. Open the terminal tab to rank recognized tools by recent CPU or resident memory. Expand a group to check which executable names matched. The view cannot determine which job, project or user request a tool is running.
 - Select **Don’t show again** to start quietly in the menu bar. Opening the app again while it’s running takes you straight to Settings. To bring the window back, turn on **Settings → General → Show welcome window**.
 - The welcome window can join a full-screen Space. The notch panel follows display changes and uses full names and temperature units for VoiceOver.
-- If a sampling pass stalls for 15 seconds, Vitals marks the affected readings as out of date on the next refresh. Menu labels show a dash until a fresh sample arrives. Disk capacity is checked separately from transfer rates.
+- Each fast reading updates independently. If one stops updating for 15 seconds, Vitals marks it out of date on the next refresh. Menu labels show a dash until a fresh sample arrives. Disk capacity is checked separately from transfer rates.
 - With Bluetooth enabled, Vitals checks for devices once at startup and refreshes the report when Bluetooth appears in the menu bar, Overview or its detail view. Turning off the module stops further checks.
 
 ## What you can see
@@ -62,11 +65,11 @@ Choose one local build. Both scripts use ad hoc signing for development.
 
 Available modules depend on the hardware. Your pins return when a missing module becomes available again. A dash means the reading is unavailable or still sampling. Transfer rates use separate counters for each interface and drive. Disk rates measure local drives. A mounted disk image counts only through its backing drive, so traffic from a network-hosted image appears under Network. Session totals reset when Vitals restarts.
 
-Change the refresh interval from 1 to 10 seconds in **Settings → General**. Vitals only requests process lists while CPU or Memory details are visible. The interface supports VoiceOver and Reduce Motion.
+Change the refresh interval from 1 to 10 seconds in **Settings → General**. Vitals requests process lists only while CPU, Memory or Developer details are visible. For a process, 100% CPU represents one core. The main CPU percentage covers all cores. Summing resident memory can count shared pages more than once. The interface supports VoiceOver and Reduce Motion.
 
 ## Privacy
 
-Vitals processes readings on your Mac. It has no account, telemetry, analytics or advertising. It keeps recent samples in memory and stores preferences locally. Opening the optional support link takes you to Ko-fi in your browser.
+Vitals processes readings on your Mac. It has no account, telemetry, analytics or advertising. It keeps recent samples in memory and stores preferences locally. Developer View groups executable names only while the tab is visible. It does not inspect command arguments, prompts or project files. Opening the optional support link takes you to Ko-fi in your browser.
 
 Screenshots can show local IP addresses, running apps, volume names and Bluetooth devices. Redact them before sharing. See [reporting an issue](CONTRIBUTING.md) or [reporting a security concern](SECURITY.md).
 
@@ -76,13 +79,13 @@ Screenshots can show local IP addresses, running apps, volume names and Bluetoot
 
 On supported Macs the bundled app offers an optional helper. Installing it requires administrator approval and lets **any account on this Mac** change fan speeds within hardware limits. Avoid installing it on shared Macs. The app installer does not install this helper.
 
-Use a trusted source checkout and build with `./Scripts/bundle.sh`. The full app checks the helper against a digest embedded in the executable, including a second check on the staged copy during installation. This cannot protect against replacement of the entire app. If you already have a different helper installed, choose **Automatic** and use **Settings → Sensors → Update…** to get the bundled crash recovery changes. Older copies of the helper keep their original behavior until updated.
+Use a trusted source checkout and build with `./Scripts/bundle.sh`. The full app checks the helper against a digest embedded in the executable, including a second check on the staged copy during installation. This cannot protect against replacement of the entire app. If you already have a different helper installed, choose **Automatic** and use **Settings → Sensors → Update…** to get the bundled crash recovery changes. Older helpers keep their original behavior until updated. Manual and Curve require the matching helper.
 
 - **Manual** holds a target speed for each controllable fan.
 - **Curve** follows CPU, GPU or the hottest sensor. Choose the temperature range in **Settings → Sensors**.
-- Vitals requests automatic control on quit or sleep. A separate process watches for unexpected exits. A curve releases fans when its source or a required fan disappears, or after 15 seconds without a sample. A failed reset shows **Retry Automatic**.
+- Vitals requests automatic control on quit or sleep. A separate process watches for unexpected exits. Manual and Curve request a reset when a required fan disappears or readings stop for 15 seconds. A curve also requires its temperature source. Manual waits for a fresh, complete fan reading before resuming after wake. Recovery retries a failed reset up to twice. If the app cannot confirm a reset, it shows **Retry Automatic**.
 
-Physical testing so far covers one Apple silicon MacBook Pro. Other models may report different sensor names or lack readings. Voltage labels and the Memory temperature group are provisional across models. Sleep and wake notifications have been tested with real fan hardware. A full physical sleep cycle remains unverified.
+The latest recovery changes have only been exercised with simulated fan hardware. Earlier physical testing covered one Apple silicon MacBook Pro. Other models may report different sensor names or lack readings. Voltage labels and the Memory temperature group are provisional across models. Sleep and wake notifications have been tested with real fan hardware. A full physical sleep cycle remains unverified.
 
 ## Uninstall
 
